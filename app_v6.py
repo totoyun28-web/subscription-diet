@@ -96,6 +96,64 @@ SERVICE_INFO = {
 }
 APP_STORE_TIP = "앱스토어·구글플레이로 결제했다면 그 스토어의 '구독' 메뉴에서 해지해야 해요."
 
+# ─────────────────────────────────────────────
+# 1-1. 요금제별 참고 가격 (월, 원) — 2026-12 기준 공개 자료로 정리
+#   ★ 표시가 등록할 때 기본으로 들어가는 요금제(보통 스탠다드)
+#   달러 결제 서비스는 1달러≈1,450원으로 어림했어요. 실제 청구액은 환율·세금에 따라 달라요.
+#   가격은 바뀔 수 있으니 '💰 공식 가격 보기'로 확인하고 다르면 직접 고치면 돼요.
+# ─────────────────────────────────────────────
+PRICE_AS_OF = "2026년 12월"
+PLANS = {
+    # OTT
+    "넷플릭스": [("광고형 스탠다드", 7000), ("★스탠다드", 13500), ("프리미엄", 17000)],
+    "티빙": [("광고형 스탠다드", 5500), ("베이직", 9500), ("★스탠다드", 13500), ("프리미엄", 17000)],
+    "웨이브": [("광고형", 5500), ("베이직", 7900), ("★스탠다드", 10900), ("프리미엄", 13900)],
+    "쿠팡플레이": [("★와우 회원 포함", 0)],
+    "디즈니+": [("★스탠다드", 9900), ("프리미엄", 13900)],
+    "왓챠": [("★베이직", 7900), ("프리미엄", 12900)],
+    # AI·LLM
+    "ChatGPT": [("Go", 13000), ("★Plus", 29000), ("Pro", 290000)],
+    "Claude": [("★Pro", 29000), ("Max 5x", 145000), ("Max 20x", 290000)],
+    "Gemini": [("Google AI Plus", 11000), ("★Google AI Pro", 29000)],
+    "Perplexity": [("★Pro", 29000)],
+    "Midjourney": [("★Basic", 14500), ("Standard", 43500), ("Pro", 87000)],
+    # 배달
+    "배민클럽": [("★배민클럽", 3990)],
+    "요기패스X": [("★요기패스X", 2900)],
+    # 멤버십
+    "네이버플러스 멤버십": [("★월간", 4900)],
+    "쿠팡 와우": [("★와우 멤버십", 7890)],
+    "컬리멤버스": [("★컬리멤버스", 1900)],
+    # 음악
+    "유튜브 프리미엄": [("라이트", 8500), ("뮤직 프리미엄", 11990), ("★프리미엄", 14900)],
+    "멜론": [("★스트리밍클럽", 10900), ("Hi-Fi 스트리밍클럽", 13200)],
+    "지니": [("★무제한 듣기", 9240)],
+    "스포티파이": [("★프리미엄 개인", 11990)],
+    "바이브": [("★무제한 듣기 (12/31 종료 예정)", 8500)],
+    # 클라우드·기타
+    "iCloud+": [("50GB", 1100), ("★200GB", 4400), ("2TB", 14000)],
+    "Google One": [("★100GB", 2400), ("2TB (AI Plus 포함)", 11900)],
+    "밀리의서재": [("★월 정기구독", 9900)],
+}
+CUSTOM_PLAN = "✍️ 직접 입력"
+
+
+def plan_names(name):
+    return [p.lstrip("★") for p, _ in PLANS.get(name, [])]
+
+
+def default_plan(name):
+    """등록할 때 자동으로 들어갈 (요금제, 가격). 정보가 없으면 (직접 입력, 0)"""
+    plans = PLANS.get(name)
+    if not plans:
+        return CUSTOM_PLAN, 0
+    p, price = next(((p, v) for p, v in plans if p.startswith("★")), plans[0])
+    return p.lstrip("★"), price
+
+
+def plan_price(name, plan):
+    return next((v for p, v in PLANS.get(name, []) if p.lstrip("★") == plan), None)
+
 
 def search_link(name, what="구독 해지 방법"):
     return "https://www.google.com/search?q=" + quote(f"{name} {what}")
@@ -715,7 +773,8 @@ def sample_state(today):
     cur = month_key(today)
     subs = {}
     for n, c, p, f, d in SAMPLE_DATA:
-        subs[n] = {"cat": c, "price": p, "freq": f, "day": d, "link": default_link(n), "status": "active"}
+        plan, p = default_plan(n)                    # 예시도 기본 요금제 가격으로
+        subs[n] = {"cat": c, "price": p, "plan": plan, "freq": f, "day": d, "link": default_link(n), "status": "active"}
     subs["Midjourney"] = {"cat": "🤖 AI·LLM", "price": 14000, "freq": "월 1~2회", "day": 9,
                           "link": default_link("Midjourney"), "status": "cancelled", "cancelled": cur}
     past = [168000, 172000, 159000, 171000, 165000]   # 가상의 지난 5개월
@@ -838,6 +897,8 @@ div[data-testid="stElementContainer"]:has(iframe[title="streamlit_js_eval.stream
 .scard .p {{font-weight:800; font-size:1rem; color:{P_PINK_D};}}
 .scard .why, .scard .date, .scard .t {{white-space:nowrap; overflow:hidden; text-overflow:ellipsis;}}
 .scard .why {{font-size:.75rem; color:{P_SUB};}}
+.scard .p .plan {{font-size:.72rem; font-weight:700; color:{P_SUB};}}
+.scard .p {{white-space:nowrap; overflow:hidden; text-overflow:ellipsis;}}
 .scard .date {{font-size:.72rem; color:{P_SUB}; margin-bottom:6px;}}
 .scard a.btn {{margin-top:auto; display:block; text-align:center; padding:7px 0; border-radius:8px; background:{P_PINK_D}; color:#fff !important; text-decoration:none; font-weight:700; font-size:.82rem;}}
 .scard a.btn.home {{background:{P_TEXT};}}
@@ -982,7 +1043,8 @@ def main():
         for name, cat in chosen.items():
             v = S["subs"].get(name)
             if v is None:
-                S["subs"][name] = {"cat": cat, "price": 0, "freq": "주 1회", "day": 1,
+                plan, price = default_plan(name)          # 기본 요금제(스탠다드) 금액 자동 입력
+                S["subs"][name] = {"cat": cat, "price": price, "plan": plan, "freq": "주 1회", "day": 1,
                                    "link": default_link(name), "status": "active"}
             elif v.get("status") == "cancelled":       # 해지했던 서비스를 다시 구독
                 v["status"] = "active"
@@ -1235,6 +1297,7 @@ def main():
 
         # ── ➕ 구독 추가 ──
         with st.expander("➕ 구독 추가하기", expanded=not active):
+            st.caption(f"서비스를 누르면 기본 요금제(보통 스탠다드) 가격이 자동으로 들어가요. 다른 요금제는 ✏️ 수정 → 요금제 선택에서 고르면 돼요. ({PRICE_AS_OF} 참고 가격)")
             ctabs = st.tabs(all_cats)
             for t, cat in zip(ctabs, all_cats):
                 with t:
@@ -1260,7 +1323,13 @@ def main():
 
             def save_sub(n, sfx):
                 v = ss.state["subs"][n]
-                v["price"] = int(ss.get(f"e_price_{sfx}") or 0)
+                plan = ss.get(f"e_plan_{sfx}") or CUSTOM_PLAN
+                typed = int(ss.get(f"e_price_{sfx}") or 0)
+                if plan != CUSTOM_PLAN and plan != v.get("plan"):
+                    v["price"] = plan_price(n, plan) or 0     # 요금제를 바꾸면 그 요금제 가격으로
+                else:
+                    v["price"] = typed                         # 같은 요금제에서 금액만 고쳤거나 직접 입력
+                v["plan"] = plan
                 v["freq"] = ss.get(f"e_freq_{sfx}") or v["freq"]
                 v["day"] = int(ss.get(f"e_day_{sfx}") or v["day"])
                 link = (ss.get(f"e_link_{sfx}") or "").strip()
@@ -1273,6 +1342,12 @@ def main():
                 sfx = f"{idx}_{ss.ver}"
                 with where.popover("✏️ 수정", width="stretch"), st.form(f"ef_{sfx}", border=False):
                     st.markdown(f"**{n}** · [💰 공식 가격 보기]({price_link(n)})")
+                    st.caption(f"⚠️ 요금제 가격은 서비스 사정에 따라 바뀔 수 있어요. {PRICE_AS_OF} 참고 가격이니 "
+                               "결제 전에 💰 공식 가격 보기로 한 번 확인해 주세요.")
+                    opts = plan_names(n) + [CUSTOM_PLAN]
+                    cur_plan = v.get("plan") if v.get("plan") in opts else CUSTOM_PLAN
+                    st.selectbox("요금제 선택", opts, index=opts.index(cur_plan), key=f"e_plan_{sfx}",
+                                 help=f"요금제를 고르면 그 가격이 자동으로 들어가요. 할인 등으로 금액이 다르면 ✍️ 직접 입력을 고르고 아래에 금액을 적어 주세요. ({PRICE_AS_OF} 참고 가격)")
                     st.number_input("월 요금(원)", min_value=0, step=100, value=int(v["price"]), key=f"e_price_{sfx}")
                     st.selectbox("한 달 사용", FREQ_LABELS, index=FREQ_LABELS.index(v["freq"]) if v["freq"] in FREQ_LABELS else 0,
                                  key=f"e_freq_{sfx}")
@@ -1298,7 +1373,7 @@ def main():
                                 f'<div class="scard {"hot" if d.verdict == CANCEL else ""}" title="{how}">'
                                 f'<div class="top">{verdict_pill(d)}<span class="cat">{v["cat"].split(" ")[0]}</span></div>'
                                 f'<div class="t">{n}</div>'
-                                f'<div class="p">월 {v["price"]:,}원</div>'
+                                f'<div class="p">월 {v["price"]:,}원 <span class="plan">{v.get("plan") if v.get("plan") in plan_names(n) else ""}</span></div>'
                                 f'<div class="why">{d.short}</div>'
                                 f'<div class="date">다음 결제 {nd.month}/{nd.day} ({dday(dd)})</div>'
                                 f'<div class="date">사용 {v["freq"]}</div>'
