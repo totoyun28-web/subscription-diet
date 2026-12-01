@@ -12,8 +12,15 @@ import calendar
 import re
 import time
 from dataclasses import dataclass, field
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 from urllib.parse import quote
+
+KST = timezone(timedelta(hours=9))
+
+
+def kst_today():
+    """서버가 어디에 있든 한국 날짜 기준으로 계산해요"""
+    return datetime.now(KST).date()
 
 # ─────────────────────────────────────────────
 # 1. 서비스 정보
@@ -183,7 +190,7 @@ class SubscriptionDietAgent:
         self.low_use = low_use
         self.cancel_cpu = cancel_cpu
         self.downgrade_cpu = downgrade_cpu
-        self.today = today or date.today()
+        self.today = today or kst_today()
 
     # 도구 1: 파악
     def perceive(self, subs):
@@ -323,7 +330,7 @@ class SubscriptionDietAgent:
 def make_ics(items, today=None):
     """리마인드 캘린더 파일(.ics) 만들기.
     items: [(서비스명, 월 요금, 결제일, 다음 결제일)] → 결제 전날 오전 9시, 매월 반복"""
-    today = today or date.today()
+    today = today or kst_today()
     lines = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//subscription-diet-agent//KO",
              "CALSCALE:GREGORIAN"]
     for i, (name, price, pay_day, next_pay) in enumerate(items):
@@ -861,7 +868,7 @@ def main():
     st.set_page_config(page_title="구독 다이어트 에이전트", page_icon="🐱", layout="centered")
     st.markdown(CSS, unsafe_allow_html=True)
     ss = st.session_state
-    today = date.today()
+    today = kst_today()
     cur = month_key(today)
     ss.setdefault("state", {"subs": {}, "custom": [], "history": {}})
     ss.setdefault("loaded", False)
