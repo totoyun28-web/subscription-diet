@@ -574,25 +574,56 @@ SOUND_JS = """
       return ctx;
     };
     S.running = () => !!ctx && ctx.state === "running";
-    // 냐옹~ : 톱니파를 목소리처럼 걸러서 음높이를 올렸다 내림
-    S.meow = () => {
+    // 고양이 목소리 한 번 내기: 톱니파를 목소리처럼 걸러서 음높이 곡선(pitch)을 따라가게 함
+    //   pitch: [[시간(초), 주파수], ...], form: 입 모양 필터 [[시간, 주파수], ...]
+    const voice = (pitch, form, dur, vol, vib) => {
       const c = ac(), t = c.currentTime;
       const o = c.createOscillator(), f = c.createBiquadFilter(), g = c.createGain();
       o.type = "sawtooth";
-      o.frequency.setValueAtTime(560, t);
-      o.frequency.linearRampToValueAtTime(820, t + 0.12);
-      o.frequency.linearRampToValueAtTime(640, t + 0.32);
-      o.frequency.linearRampToValueAtTime(430, t + 0.55);
+      pitch.forEach(([s, hz], i) => i ? o.frequency.linearRampToValueAtTime(hz, t + s) : o.frequency.setValueAtTime(hz, t));
+      if (vib) {                       // 떨림(골골·트릴)
+        const l = c.createOscillator(), lg = c.createGain();
+        l.frequency.value = vib[0]; lg.gain.value = vib[1];
+        l.connect(lg); lg.connect(o.frequency); l.start(t); l.stop(t + dur + 0.05);
+      }
       f.type = "bandpass"; f.Q.value = 5;
-      f.frequency.setValueAtTime(1000, t);
-      f.frequency.linearRampToValueAtTime(1700, t + 0.15);
-      f.frequency.linearRampToValueAtTime(800, t + 0.55);
+      form.forEach(([s, hz], i) => i ? f.frequency.linearRampToValueAtTime(hz, t + s) : f.frequency.setValueAtTime(hz, t));
       g.gain.setValueAtTime(0.0001, t);
-      g.gain.exponentialRampToValueAtTime(0.22, t + 0.05);
-      g.gain.linearRampToValueAtTime(0.14, t + 0.35);
-      g.gain.exponentialRampToValueAtTime(0.0001, t + 0.6);
+      g.gain.exponentialRampToValueAtTime(vol, t + Math.min(0.05, dur / 4));
+      g.gain.linearRampToValueAtTime(vol * 0.65, t + dur * 0.6);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
       o.connect(f); f.connect(g); g.connect(c.destination);
-      o.start(t); o.stop(t + 0.62);
+      o.start(t); o.stop(t + dur + 0.02);
+    };
+    S.cats = {
+      // 냐옹~ (기본)
+      meow:  () => voice([[0, 560], [0.12, 820], [0.32, 640], [0.55, 430]], [[0, 1000], [0.15, 1700], [0.55, 800]], 0.6, 0.2),
+      // 냥! (짧고 높게)
+      nyang: () => voice([[0, 760], [0.07, 980], [0.2, 700]], [[0, 1400], [0.08, 2000], [0.2, 1200]], 0.22, 0.18),
+      // 미야아~옹 (길게 늘이는 소리)
+      miaow: () => voice([[0, 480], [0.15, 700], [0.45, 760], [0.75, 520], [0.95, 380]], [[0, 900], [0.2, 1500], [0.6, 1700], [0.95, 700]], 1.0, 0.18),
+      // 냐? (끝이 올라가는 물음)
+      nya:   () => voice([[0, 600], [0.12, 560], [0.3, 900]], [[0, 1200], [0.3, 1900]], 0.32, 0.17),
+      // 므르릉 (트릴)
+      mrrp:  () => voice([[0, 420], [0.1, 520], [0.28, 600]], [[0, 700], [0.28, 1300]], 0.3, 0.15, [28, 40]),
+      // 골골골 (낮게 그르릉)
+      purr:  () => voice([[0, 95], [0.7, 90]], [[0, 300], [0.7, 260]], 0.75, 0.22, [24, 18]),
+      // 냥냥 (두 번)
+      nyang2: () => { S.cats.nyang(); setTimeout(() => S.cats.nyang(), 190); },
+    };
+    // 메뉴마다 어울리는 소리 + 같은 소리가 연달아 나오지 않게
+    const byMenu = {"홈": "meow", "구독": "nya", "해지": "nyang2", "가계부": "purr", "알림": "mrrp"};
+    const pool = Object.keys(S.cats);
+    let last = "";
+    S.meow = (label) => {
+      let k = Object.keys(byMenu).find((m) => (label || "").includes(m));
+      k = k ? byMenu[k] : "";
+      if (!k || k === last || Math.random() < 0.35) {   // 가끔은 랜덤 소리로 깜짝
+        const opts = pool.filter((p) => p !== last);
+        k = opts[Math.floor(Math.random() * opts.length)];
+      }
+      last = k;
+      S.cats[k]();
     };
     // 톡 : 아주 짧고 작은 소리
     S.tick = () => {
@@ -628,7 +659,9 @@ SOUND_JS = """
       }
       if (S.pendingChime && S.cfg.remind_sound) { S.pendingChime = false; S.chime(); return; }
       if (!S.cfg.sfx) return;
-      if (b.closest('[data-testid="stButtonGroup"]')) S.meow(); else S.tick();
+      if (b.closest('[data-testid="stButtonGroup"]')) S.meow(b.innerText);
+      else if (b.closest('.st-key-gear')) S.cats.mrrp();
+      else S.tick();
     }, true);
   }
   // 결제 리마인드: 같은 알림은 하루 한 번만
@@ -847,6 +880,13 @@ div[data-testid="stExpander"] details {{border-radius:22px !important; border:0 
   div[data-testid="stButtonGroup"] > div {{flex-wrap:nowrap !important;}}
   div[data-testid="stButtonGroup"] button {{padding:4px 2px !important; min-height:34px; flex:1 1 0 !important; min-width:0 !important;}}
   div[data-testid="stButtonGroup"] button * {{font-size:.74rem !important; white-space:nowrap;}}
+  /* 상단 메뉴 줄: 메뉴는 넓게, ⚙️는 작은 동그라미로 */
+  div[data-testid="stHorizontalBlock"]:has(.st-key-gear) {{gap:4px !important;}}
+  div[data-testid="stHorizontalBlock"]:has(.st-key-gear) > div[data-testid="stColumn"]:first-child {{flex:1 1 auto !important;}}
+  div[data-testid="stHorizontalBlock"]:has(.st-key-gear) > div[data-testid="stColumn"]:last-child {{flex:0 0 38px !important; max-width:38px !important;}}
+  div[data-testid="stHorizontalBlock"]:has(.st-key-gear) div[data-testid="stButtonGroup"] > div {{gap:2px !important;}}
+  div[data-testid="stHorizontalBlock"]:has(.st-key-gear) div[data-testid="stButtonGroup"] button {{padding:4px 0 !important;}}
+  .st-key-gear button {{padding:0 !important; min-width:38px !important; width:38px !important; min-height:34px !important;}}
   .ccard {{padding:8px; border-radius:20px;}}
   .ccard .t {{font-size:1.05rem;}}
   .ccard .why, .ccard .date {{font-size:.72rem;}}
