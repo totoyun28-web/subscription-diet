@@ -825,6 +825,31 @@ div[data-testid="stElementContainer"]:has(iframe[title="streamlit_js_eval.stream
 .ref span {{display:none;}}
 .mc-leg {{font-size:.72rem; color:{P_PINK_D}; margin-top:2px;}}
 .mc-leg i {{display:inline-block; width:16px; border-top:1.5px dashed {P_PINK_D}; vertical-align:middle; margin-right:5px;}}
+.vp {{display:inline-block; font-size:.68rem; font-weight:700; border-radius:999px; padding:2px 8px; vertical-align:2px;}}
+.vp.cut {{background:#FFE4E9; color:#D61F45;}}
+.vp.down {{background:#EDE9FE; color:#6D28D9;}}
+.vp.chk {{background:#E5E7EB; color:#4B5563;}}
+.vp.keep {{background:#DCFCE7; color:#15803D;}}
+.scard {{background:{P_BOX}; border-radius:16px; padding:12px; height:205px; overflow:hidden; display:flex; flex-direction:column; gap:3px; text-align:left;}}
+.scard.hot {{box-shadow:inset 0 0 0 2px #FFC2CF;}}
+.scard .top {{display:flex; justify-content:space-between; align-items:center;}}
+.scard .cat {{font-size:1rem;}}
+.scard .t {{font-weight:800; font-size:1.15rem; color:{P_TEXT}; margin-top:4px;}}
+.scard .p {{font-weight:800; font-size:1rem; color:{P_PINK_D};}}
+.scard .why, .scard .date, .scard .t {{white-space:nowrap; overflow:hidden; text-overflow:ellipsis;}}
+.scard .why {{font-size:.75rem; color:{P_SUB};}}
+.scard .date {{font-size:.72rem; color:{P_SUB}; margin-bottom:6px;}}
+.scard a.btn {{margin-top:auto; display:block; text-align:center; padding:7px 0; border-radius:8px; background:{P_PINK_D}; color:#fff !important; text-decoration:none; font-weight:700; font-size:.82rem;}}
+.scard a.btn.home {{background:{P_TEXT};}}
+.scard a.btn.search {{background:{P_SUB};}}
+div[class*="st-key-grp_"] {{border-radius:14px; padding:10px 12px 6px; margin:8px 0;}}
+div[class*="st-key-lr_"] {{border-top:2px solid #FFFFFF; padding-top:6px;}}
+.lname {{font-size:.9rem; color:{P_TEXT};}}
+.lsub {{font-size:.72rem; color:{P_SUB};}}
+.lsub a {{color:{P_SUB};}}
+.lprice {{text-align:right; font-size:.85rem; line-height:1.6;}}
+div[class*="st-key-lr_"] button {{min-height:30px !important; padding:2px 6px !important; font-size:.75rem !important;}}
+.card i.dot {{display:inline-block; width:10px; height:10px; border-radius:50%; margin-right:6px;}}
 .cal-title {{text-align:center; font-weight:800; font-size:1.05rem; color:{P_TEXT};}}
 .cal {{display:grid; grid-template-columns:repeat(7, minmax(0,1fr)); gap:4px; background:{P_BOX}; border-radius:16px; padding:8px; margin:4px 0 6px;}}
 .cal .w {{text-align:center; font-size:.72rem; color:{P_SUB}; padding:2px 0 4px;}}
@@ -887,6 +912,13 @@ div[data-testid="stExpander"] details {{border-radius:22px !important; border:0 
   div[data-testid="stHorizontalBlock"]:has(.st-key-gear) div[data-testid="stButtonGroup"] > div {{gap:2px !important;}}
   div[data-testid="stHorizontalBlock"]:has(.st-key-gear) div[data-testid="stButtonGroup"] button {{padding:4px 0 !important;}}
   .st-key-gear button {{padding:0 !important; min-width:38px !important; width:38px !important; min-height:34px !important;}}
+  div[class*="st-key-lr_"] div[data-testid="stHorizontalBlock"] > div[data-testid="stColumn"]:first-child {{flex:2.4 1 0 !important;}}
+  .scard {{height:195px; padding:10px;}}
+  /* 카드 아래 버튼: 휴대폰에서는 위아래로 쌓아서 글씨가 안 잘리게 */
+  div[class*="st-key-sq_"] div[data-testid="stHorizontalBlock"] {{flex-direction:column !important; gap:4px !important;}}
+  div[class*="st-key-sq_"] div[data-testid="stHorizontalBlock"] > div[data-testid="stColumn"] {{width:100% !important; flex:1 1 auto !important;}}
+  div[class*="st-key-sq_"] button {{min-height:32px !important; font-size:.78rem !important;}}
+  .scard .t {{font-size:1rem;}}
   .ccard {{padding:8px; border-radius:20px;}}
   .ccard .t {{font-size:1.05rem;}}
   .ccard .why, .ccard .date {{font-size:.72rem;}}
@@ -897,7 +929,8 @@ div[data-testid="stExpander"] details {{border-radius:22px !important; border:0 
 </style>
 """
 
-NAV = ["🏠 홈", "📝 구독", "✂️ 해지", "📒 가계부", "🔔 알림"]
+NAV = ["🏠 홈", "📝 구독", "📒 가계부", "🔔 알림"]
+VIEW_MODES = ["▦ 네모", "☰ 리스트"]
 SETTINGS = "⚙️ 설정"
 
 
@@ -915,6 +948,10 @@ def main():
     ss.setdefault("ver", 0)
     ss.setdefault("save_n", 0)
     ss.setdefault("nav", NAV[0])
+    if ss.nav not in NAV + [None]:           # 메뉴가 바뀌기 전 값이 남아 있으면 홈으로
+        ss.nav = NAV[0]
+    if ss.get("view_mode") not in VIEW_MODES + [None]:
+        ss.view_mode = VIEW_MODES[0]
     ss.setdefault("result", None)
     S = ss.state
     all_cats = list(CATEGORIES) + [CUSTOM_CATEGORY]
@@ -1179,67 +1216,135 @@ def main():
                         + f'</div>{badge}</div>'
                         f'<div class="mc-plot"><div class="mc-in">{lines}{bars}</div></div></div>', unsafe_allow_html=True)
             if to_cancel:
-                st.button(f"✂️ 해지 추천 {len(to_cancel)}개 보러 가기", on_click=go, args=(NAV[2],),
+                st.button(f"✂️ 해지 추천 {len(to_cancel)}개 보러 가기", on_click=go, args=(NAV[1],),
                           type="primary", width="stretch")
             if S.get("sample"):
                 st.caption("※ 예시 데이터의 금액과 지난 달 기록은 모두 가상입니다.")
 
-    # ════════════ 내 구독 ════════════
+    # ════════════ 내 구독: 등록 · 수정 · 해지를 한 페이지에서 ════════════
     elif tab == NAV[1]:
-        st.markdown(cat_says("book", "쓰고 있는 구독을 골라 주세요",
-                             "💰 보기로 공식 가격을 확인하고 표에 입력하면 돼요."), unsafe_allow_html=True)
-        ctabs = st.tabs(all_cats)
-        for t, cat in zip(ctabs, all_cats):
-            with t:
-                if cat == CUSTOM_CATEGORY:
-                    a, b = st.columns([3, 1])
-                    a.text_input("이름", key="custom_name", placeholder="예: 리디셀렉트", label_visibility="collapsed")
-                    b.button("추가", on_click=add_custom, width="stretch")
-                opts = S["custom"] if cat == CUSTOM_CATEGORY else CATEGORIES[cat]
-                if opts:
-                    st.pills(cat, opts, selection_mode="multi", key=f"pills_{cat}",
-                             on_change=sync_pills, label_visibility="collapsed")
         if active:
-            st.markdown(f"**이용 중 {len(active)}개 · 월 {this_total:,}원**")
-            rows = [{"서비스": f"{v['cat'].split(' ')[0]} {n}", "가격 확인": price_link(n), "요금(원)": v["price"],
-                     "한 달 사용": v["freq"], "결제일": v["day"], "해지 링크": v["link"]} for n, v in active.items()]
-            st.data_editor(
-                rows, key=f"editor_{ss.ver}", on_change=apply_edits, hide_index=True, width="stretch",
-                num_rows="fixed",
-                column_config={
-                    "서비스": st.column_config.TextColumn(disabled=True, width=120),
-                    "가격 확인": st.column_config.LinkColumn(width=70, disabled=True, display_text="💰 보기"),
-                    "요금(원)": st.column_config.NumberColumn(width=72, min_value=0, step=100, format="%d"),
-                    "한 달 사용": st.column_config.SelectboxColumn(width=90, options=FREQ_LABELS, required=True,
-                                                               help="한 달에 대략 어느 정도 쓰시나요?"),
-                    "결제일": st.column_config.NumberColumn(width=55, min_value=1, max_value=31, step=1),
-                    "해지 링크": st.column_config.LinkColumn(width=130, display_text=r"https?://(?:www\.)?([^/]+)"),
-                })
-        c1, c2 = st.columns(2)
-        c1.button("📋 예시 데이터", on_click=load_sample, width="stretch")
-        c2.button("🗑️ 모두 지우기", on_click=clear_all, width="stretch")
-        with st.expander("💾 기록 백업 · 불러오기"):
-            st.caption("기록은 이 브라우저에 자동 저장돼요. 다른 기기로 옮길 때는 파일로 저장해 두세요.")
-            st.download_button("기록 파일로 저장 (.json)", json.dumps(S, ensure_ascii=False, indent=1),
-                               file_name="구독다이어트_기록.json", mime="application/json", width="stretch")
-            st.file_uploader("기록 파일 불러오기", type=["json"], key="restore_file", on_change=restore_file)
-
-    # ════════════ 해지 ════════════
-    elif tab == NAV[2]:
-        if not active:
-            st.markdown(cat_says("scissors", "아직 분석할 구독이 없어요", "내 구독 탭에서 먼저 등록해 주세요."),
-                        unsafe_allow_html=True)
-        else:
             yearly = sum(d.sub.price for d, _, _ in to_cancel) * 12
-            st.markdown(cat_says("scissors", f"이것만 정리하면 1년에 {yearly:,}원!" if to_cancel else "지금은 해지할 구독이 없어요",
-                                 "카드를 눌러 해지하고, 끝나면 '해지 완료'를 눌러 주세요." if to_cancel else "알뜰하게 잘 쓰고 있어요."),
-                        unsafe_allow_html=True)
+            st.markdown(cat_says("scissors" if to_cancel else "book",
+                                 f"구독 {len(active)}개 · 월 {this_total:,}원",
+                                 f"해지 추천 {len(to_cancel)}개만 정리하면 1년에 {yearly:,}원 아껴요!" if to_cancel
+                                 else "알뜰하게 잘 쓰고 있어요."), unsafe_allow_html=True)
+        else:
+            st.markdown(cat_says("book", "쓰고 있는 구독을 골라 주세요",
+                                 "아래에서 서비스를 누르면 바로 등록돼요."), unsafe_allow_html=True)
 
-            # ── 🎯 월 예산 정하기 + 무엇을 지울지 ──
-            st.markdown('<div class="sec">🎯 다이어트 목표 정하기</div>', unsafe_allow_html=True)
-            st.markdown(cat_says("wave", "목표를 정해 볼까요?",
-                                 f"지금 구독 {len(active)}개 · 월 {this_total:,}원이에요. 0으로 두면 제한하지 않아요."),
-                        unsafe_allow_html=True)
+        # ── ➕ 구독 추가 ──
+        with st.expander("➕ 구독 추가하기", expanded=not active):
+            ctabs = st.tabs(all_cats)
+            for t, cat in zip(ctabs, all_cats):
+                with t:
+                    if cat == CUSTOM_CATEGORY:
+                        a, b = st.columns([3, 1])
+                        a.text_input("이름", key="custom_name", placeholder="예: 리디셀렉트", label_visibility="collapsed")
+                        b.button("추가", on_click=add_custom, width="stretch")
+                    opts = S["custom"] if cat == CUSTOM_CATEGORY else CATEGORIES[cat]
+                    if opts:
+                        st.pills(cat, opts, selection_mode="multi", key=f"pills_{cat}",
+                                 on_change=sync_pills, label_visibility="collapsed")
+            c1, c2 = st.columns(2)
+            c1.button("📋 예시 데이터", on_click=load_sample, width="stretch")
+            c2.button("🗑️ 모두 지우기", on_click=clear_all, width="stretch")
+
+        if active:
+            # ── 보기 모드 ──
+            ss.setdefault("view_mode", VIEW_MODES[0])
+            st.segmented_control("보기", VIEW_MODES, key="view_mode", label_visibility="collapsed", width="stretch")
+            mode = ss.view_mode or VIEW_MODES[0]
+            info = {d.sub.name: (d, nd, dd) for d, nd, dd in auto.upcoming}
+            names = [d.sub.name for d in auto.decisions if d.sub.name in active]   # 해지 추천이 먼저
+
+            def save_sub(n, sfx):
+                v = ss.state["subs"][n]
+                v["price"] = int(ss.get(f"e_price_{sfx}") or 0)
+                v["freq"] = ss.get(f"e_freq_{sfx}") or v["freq"]
+                v["day"] = int(ss.get(f"e_day_{sfx}") or v["day"])
+                link = (ss.get(f"e_link_{sfx}") or "").strip()
+                if link:
+                    v["link"] = link
+                changed()
+
+            def edit_box(where, n, idx):
+                v = active[n]
+                sfx = f"{idx}_{ss.ver}"
+                with where.popover("✏️ 수정", width="stretch"), st.form(f"ef_{sfx}", border=False):
+                    st.markdown(f"**{n}** · [💰 공식 가격 보기]({price_link(n)})")
+                    st.number_input("월 요금(원)", min_value=0, step=100, value=int(v["price"]), key=f"e_price_{sfx}")
+                    st.selectbox("한 달 사용", FREQ_LABELS, index=FREQ_LABELS.index(v["freq"]) if v["freq"] in FREQ_LABELS else 0,
+                                 key=f"e_freq_{sfx}")
+                    st.number_input("결제일", min_value=1, max_value=31, step=1, value=int(v["day"]), key=f"e_day_{sfx}")
+                    st.text_input("해지 링크", value=v["link"], key=f"e_link_{sfx}")
+                    st.form_submit_button("저장", on_click=save_sub, args=(n, sfx), type="primary", width="stretch")
+
+            def verdict_pill(d):
+                k = {CANCEL: "cut", DOWNGRADE: "down", CHECK: "chk", KEEP: "keep"}[d.verdict]
+                return f'<span class="vp {k}">{d.verdict.split(" ", 1)[1]}</span>'
+
+            if mode == VIEW_MODES[0]:
+                # ▦ 네모 카드
+                cols = st.columns(2)
+                for i, n in enumerate(names):
+                    d, nd, dd = info[n]
+                    v = active[n]
+                    label, kind = cancel_label(n, v["link"])
+                    how = SERVICE_INFO.get(n, {}).get("how", "")
+                    with cols[i % 2]:
+                        with st.container(key=f"sq_{i}"):
+                            st.markdown(
+                                f'<div class="scard {"hot" if d.verdict == CANCEL else ""}" title="{how}">'
+                                f'<div class="top">{verdict_pill(d)}<span class="cat">{v["cat"].split(" ")[0]}</span></div>'
+                                f'<div class="t">{n}</div>'
+                                f'<div class="p">월 {v["price"]:,}원</div>'
+                                f'<div class="why">{d.short}</div>'
+                                f'<div class="date">다음 결제 {nd.month}/{nd.day} ({dday(dd)})</div>'
+                                f'<div class="date">사용 {v["freq"]}</div>'
+                                f'<a class="btn {kind}" href="{v["link"]}" target="_blank">{label}</a></div>',
+                                unsafe_allow_html=True)
+                            b1, b2 = st.columns(2)
+                            edit_box(b1, n, i)
+                            b2.button("✅ 해지 완료", key=f"done_{n}", on_click=mark_cancelled, args=(n,), width="stretch")
+            else:
+                # ☰ 리스트 (분류별로 묶어서)
+                groups = {}
+                for n in sorted(names, key=lambda x: active[x]["day"]):
+                    groups.setdefault(active[n]["cat"], []).append(n)
+                order = list(shared_color)
+                css = ""
+                idx = 0
+                for gi, cat in enumerate(sorted(groups, key=lambda c: order.index(_ck(c)) if _ck(c) in order else 99)):
+                    g = groups[cat]
+                    c = shared_color.get(_ck(cat), "#94A3B8")
+                    css += f'.st-key-grp_{gi} {{background:color-mix(in srgb, {c} 13%, #ffffff);}}'
+                    with st.container(key=f"grp_{gi}"):
+                        st.markdown(f'<div class="csec-h"><span><i style="background:{c}"></i>{cat}'
+                                    f' <span class="sub">{len(g)}개</span></span>'
+                                    f'<b>{sum(active[n]["price"] for n in g):,}원</b></div>', unsafe_allow_html=True)
+                        for n in g:
+                            d, nd, dd = info[n]
+                            v = active[n]
+                            paid = min(v["day"], calendar.monthrange(today.year, today.month)[1]) <= today.day
+                            with st.container(key=f"lr_{idx}"):
+                                r1, r2, r3 = st.columns([5, 2, 2], vertical_alignment="center")
+                                r1.markdown(f'<div class="lname">{today.month}/{v["day"]} <b>{n}</b> {verdict_pill(d)}</div>'
+                                            f'<div class="lsub">{d.short} · <a href="{v["link"]}" target="_blank">해지 방법</a></div>',
+                                            unsafe_allow_html=True)
+                                r2.markdown(f'<div class="lprice"><b>{v["price"]:,}원</b><br>'
+                                            f'<span class="pill {"paid" if paid else "due"}">{"결제 완료" if paid else "결제 예정"}</span></div>',
+                                            unsafe_allow_html=True)
+                                with r3:
+                                    edit_box(st, n, f"l{idx}")
+                                    st.button("✂️ 해지", key=f"ldone_{n}", on_click=mark_cancelled, args=(n,), width="stretch",
+                                              help="해지를 마쳤으면 눌러 주세요")
+                            idx += 1
+                st.markdown(f"<style>{css}</style>", unsafe_allow_html=True)
+            st.caption("💡 " + APP_STORE_TIP)
+
+            # ── 🎯 다이어트 목표 ──
+            st.markdown('<div class="sec">🎯 다이어트 목표</div>', unsafe_allow_html=True)
             ss.setdefault("budget_in", budget)
             ss.setdefault("count_in", max_count)
 
@@ -1250,9 +1355,9 @@ def main():
 
             g1, g2 = st.columns(2)
             g1.number_input("💰 한 달 예산은 얼마까지?", min_value=0, step=5000, key="budget_in",
-                            on_change=set_goal, help="원 단위")
+                            on_change=set_goal, help="0이면 제한 없음")
             g2.number_input("🔢 구독은 몇 개까지만?", min_value=0, max_value=50, step=1, key="count_in",
-                            on_change=set_goal)
+                            on_change=set_goal, help="0이면 제한 없음")
             goal_txt = " · ".join(t for t in [f"월 {budget:,}원" if budget else "",
                                               f"{max_count}개" if max_count else ""] if t)
             if over:
@@ -1269,7 +1374,6 @@ def main():
             elif goal_txt:
                 st.success(f"목표({goal_txt}) 달성 중이에요! 알뜰냥이 날씬해요 🐱")
 
-            # ── 🧪 만약에 시뮬레이터: 이걸 끊으면? ──
             with st.expander("🧪 만약에… 이걸 끊으면? (시뮬레이터)", expanded=over):
                 pick = st.multiselect("끊어 볼 구독을 골라 보세요", list(active),
                                       default=[d.sub.name for d in budget_picks if d.sub.name in active],
@@ -1283,124 +1387,63 @@ def main():
                                      + ("" if fit else " · 아직 목표보다 많아요")),
                             unsafe_allow_html=True)
 
-            if st.button("🤖 알뜰냥에게 다시 분석 맡기기", width="stretch"):
-                with st.status("알뜰냥이 생각하는 중…", expanded=True) as box:
-                    for title, msgs in auto.logs:
-                        st.markdown(f"**{title}**")
-                        for m in msgs:
-                            time.sleep(0.2)
-                            st.write("· " + m)
-                    box.update(label="✅ 분석 완료 · 생각한 과정 보기", state="complete", expanded=False)
-            else:
-                with st.expander("🧠 알뜰냥이 생각한 과정"):
-                    for title, msgs in auto.logs:
-                        st.markdown(f"**{title}**")
-                        for m in msgs:
-                            st.write("· " + m)
-            if to_cancel:
-                cols = st.columns(2)
-                for i, (d, nd, dd) in enumerate(to_cancel):
-                    s = d.sub
-                    label, kind = cancel_label(s.name, s.link)
-                    how = SERVICE_INFO.get(s.name, {}).get("how", "")
-                    with cols[i % 2]:
-                        st.markdown(
-                            f'<div class="ccard" title="{how}"><div class="t">{s.name}</div>'
-                            f'<div class="why">{d.short}</div>'
-                            f'<div class="date">다음 결제 {nd.month}/{nd.day} ({dday(dd)})<br>월 {s.price:,}원</div>'
-                            f'<a class="btn {kind}" href="{s.link}" target="_blank">{label}</a></div>',
-                            unsafe_allow_html=True)
-                        st.button("✅ 해지 완료", key=f"done_{s.name}", on_click=mark_cancelled, args=(s.name,),
-                                  width="stretch")
-                st.caption("💡 " + APP_STORE_TIP)
-            others = [d for d in auto.decisions if d.verdict != CANCEL]
-            if others:
-                st.markdown('<div class="card"><h4>나머지 구독</h4>' + "".join(
-                    f'<div class="row"><span>{d.verdict.split(" ")[0]} <b>{d.sub.name}</b>'
-                    f'<br><span class="sub">{d.reason}</span></span></div>' for d in others) + '</div>',
-                    unsafe_allow_html=True)
+            with st.expander("🧠 알뜰냥이 생각한 과정"):
+                for title, msgs in auto.logs:
+                    st.markdown(f"**{title}**")
+                    for m in msgs:
+                        st.write("· " + m)
 
-    # ════════════ 가계부 ════════════
-    elif tab == NAV[3]:
+        with st.expander("💾 기록 백업 · 불러오기"):
+            st.caption("기록은 이 브라우저에 자동 저장돼요. 다른 기기로 옮길 때는 파일로 저장해 두세요.")
+            st.download_button("기록 파일로 저장 (.json)", json.dumps(S, ensure_ascii=False, indent=1),
+                               file_name="구독다이어트_기록.json", mime="application/json", width="stretch")
+            st.file_uploader("기록 파일 불러오기", type=["json"], key="restore_file", on_change=restore_file)
+
+    # ════════════ 가계부: 돈의 흐름만 (구독 목록은 '구독' 탭에서) ════════════
+    elif tab == NAV[2]:
         cut_this = {n: v for n, v in cancelled.items() if v.get("cancelled") == cur}
         st.markdown(cat_says("book", f"{today.month}월 구독 가계부예요",
                              f"이번 달 {this_total:,}원 · 해지로 {sum(v['price'] for v in cut_this.values()):,}원 절약"),
                     unsafe_allow_html=True)
         if not S["subs"]:
-            st.info("내 구독 탭에서 구독을 등록하면 가계부가 만들어져요.")
+            st.info("구독 탭에서 구독을 등록하면 가계부가 만들어져요.")
         else:
-            # 카테고리 비중
-            import altair as alt
-            import pandas as pd
+            # 분류별 지출
             by_cat = {}
             for v in active.values():
-                if not v["price"]:
-                    continue
-                k = v["cat"].split(" ", 1)[1] if " " in v["cat"] else v["cat"]
-                by_cat[k] = by_cat.get(k, 0) + v["price"]
-            # 분류마다 고정 색: 그래프와 아래 내역이 같은 색을 써요
-            palette = ["#3B82F6", "#F83758", "#8B5CF6", "#10B981", "#06B6D4", "#F472B6", "#94A3B8"]
-            cat_key = lambda c: c.split(" ", 1)[1] if " " in c else c
-            order = [k for k, _ in sorted(by_cat.items(), key=lambda x: -x[1])]
-            order += [cat_key(v["cat"]) for v in active.values() if cat_key(v["cat"]) not in order]
-            order += [cat_key(v["cat"]) for v in cancelled.values() if cat_key(v["cat"]) not in order]
-            cat_color = {k: palette[i % len(palette)] for i, k in enumerate(dict.fromkeys(order))}
+                if v["price"]:
+                    by_cat[_ck(v["cat"])] = by_cat.get(_ck(v["cat"]), 0) + v["price"]
             if by_cat:
                 tot = sum(by_cat.values())
                 items_c = sorted(by_cat.items(), key=lambda x: -x[1])
-                segs = "".join(f'<div style="width:{v / tot * 100:.1f}%;background:{cat_color[k]}"></div>'
+                segs = "".join(f'<div style="width:{v / tot * 100:.1f}%;background:{shared_color[k]}"></div>'
                                for k, v in items_c)
-                leg = "".join(f'<span><i style="background:{cat_color[k]}"></i>{k} {round(v / tot * 100)}% · {v:,}원</span>'
-                              for k, v in items_c)
-                st.markdown(f'<div class="card"><h4>🧾 분류별 지출</h4><div class="catbar">{segs}</div>'
-                            f'<div class="legend">{leg}</div></div>', unsafe_allow_html=True)
-            # 이번 달 내역
-            items = []
-            for n, v in active.items():
-                day = min(v["day"], calendar.monthrange(today.year, today.month)[1])
-                items.append((day, n, v, "paid" if day <= today.day else "due"))
-            items.sort()
-            tint = lambda c: f'style="background:color-mix(in srgb, {c} 13%, #ffffff)"'
-            # 분류(OTT, AI·LLM …)별로 묶어서 섹션마다 색을 다르게
-            groups = {}
-            for it in items:
-                groups.setdefault(it[2]["cat"], []).append(it)
-            rows_html = ""
-            for cat in sorted(groups, key=lambda c: list(cat_color).index(cat_key(c))):
-                g = groups[cat]
-                c = cat_color[cat_key(cat)]
-                rows_html += (
-                    f'<div class="csec" {tint(c)}><div class="csec-h"><span><i style="background:{c}"></i>{cat}'
-                    f' <span class="sub">{len(g)}개</span></span><b>{sum(v["price"] for _, _, v, _ in g):,}원</b></div>'
-                    + "".join(
-                        f'<div class="row"><span>{today.month}/{d} <b>{n}</b></span>'
-                        f'<span><span class="pill {st_}">{"결제 완료" if st_ == "paid" else "결제 예정"}</span> '
-                        f'<b>{v["price"]:,}원</b></span></div>' for d, n, v, st_ in g)
-                    + '</div>')
+                rows = "".join(
+                    f'<div class="row"><span><i class="dot" style="background:{shared_color[k]}"></i>{k}'
+                    f' <span class="sub">{round(v / tot * 100)}%</span></span><b>{v:,}원</b></div>' for k, v in items_c)
+                st.markdown(f'<div class="card"><h4>🧾 분류별 지출</h4><div class="catbar">{segs}</div>{rows}'
+                            f'<div class="row"><b>합계</b><b>{this_total:,}원</b></div></div>', unsafe_allow_html=True)
+            # 해지로 아낀 돈
             if cancelled:
-                rows_html += (
-                    f'<div class="csec" {tint("#94A3B8")}><div class="csec-h"><span>✂️ 해지한 구독'
-                    f' <span class="sub">{len(cancelled)}개</span></span></div>'
-                    + "".join(
-                        f'<div class="row"><span><b>{n}</b> <span class="sub">{v["cat"]} · {v.get("cancelled", "")} 해지</span></span>'
-                        f'<span><span class="pill cut">해지</span> <span class="minus">-{v["price"]:,}원</span></span></div>'
-                        for n, v in cancelled.items())
-                    + '</div>')
-            st.markdown(f'<div class="card"><h4>📒 {today.month}월 내역</h4>{rows_html}'
-                        f'<div class="row"><b>합계</b><b>{this_total:,}원</b></div></div>', unsafe_allow_html=True)
-            if cancelled:
+                st.markdown('<div class="card"><h4>✂️ 해지로 아낀 돈</h4>' + "".join(
+                    f'<div class="row"><span><b>{n}</b> <span class="sub">{v.get("cancelled", "")} 해지 · '
+                    f'{months_between(v.get("cancelled", cur), cur)}개월째</span></span>'
+                    f'<span class="minus">-{v["price"] * months_between(v.get("cancelled", cur), cur):,}원</span></div>'
+                    for n, v in cancelled.items())
+                    + f'<div class="row"><b>누적 절약</b><b class="minus">{cum_saving:,}원</b></div></div>',
+                    unsafe_allow_html=True)
                 with st.expander("↩️ 해지 취소하기"):
                     for n in cancelled:
                         st.button(f"{n} 다시 구독 중으로 되돌리기", key=f"undo_{n}", on_click=undo_cancel, args=(n,),
                                   width="stretch")
-            # 지난 기록
+            # 월별 기록
             hist = sorted(S["history"].items())[-6:]
             st.markdown('<div class="card"><h4>🗓️ 월별 기록</h4>' + "".join(
                 f'<div class="row"><span>{int(m.split("-")[1])}월{" (이번 달)" if m == cur else ""}</span>'
                 f'<b>{v:,}원</b></div>' for m, v in reversed(hist)) + '</div>', unsafe_allow_html=True)
 
     # ════════════ 알림 ════════════
-    elif tab == NAV[4]:
+    elif tab == NAV[3]:
         st.markdown(cat_says("alarm", "결제일 전에 제가 알려 드릴게요!",
                              "캘린더에 넣어 두면 결제 전날 오전 9시에 알림이 와요."), unsafe_allow_html=True)
         if active and auto:
