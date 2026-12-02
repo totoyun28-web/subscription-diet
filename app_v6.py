@@ -9,6 +9,7 @@
 """
 
 import calendar
+import html
 import re
 import time
 from dataclasses import dataclass, field
@@ -614,6 +615,139 @@ def save_user_state(email, state):
 
 
 # ─────────────────────────────────────────────
+# 4-1-b. 생성형 AI (Google Gemini) — 캡처·문자 읽기 + 알뜰냥 상담
+#   · API 키는 .streamlit/secrets.toml (또는 Streamlit Cloud의 Secrets)에 GEMINI_API_KEY 로만 넣어요.
+#     코드·GitHub·제출 파일에는 절대 넣지 않아요.
+#   · 결제 정보를 등록하지 않은 무료 키를 쓰면 한도를 넘어도 요금이 청구되지 않고 잠시 멈출 뿐이에요.
+#   · 무료 한도를 아끼려고 1인당 하루 횟수 + 앱 전체 하루 횟수를 제한해요.
+# ─────────────────────────────────────────────
+AI_PER_USER_DAY = 5       # 한 사람이 하루에 쓸 수 있는 AI 횟수
+AI_TOTAL_DAY = 200        # 앱 전체가 하루에 쓸 수 있는 AI 횟수 (무료 한도 보호)
+AI_FALLBACK_MODEL = "gemini-3.5-flash"
+ALL_SERVICES = [n for names in CATEGORIES.values() for n in names]
+
+
+def ai_key(st):
+    try:
+        return str(st.secrets.get("GEMINI_API_KEY", "") or "").strip()
+    except Exception:
+        return ""
+
+
+def _pick_model(client, preferred=""):
+    """쓸 모델 후보를 순서대로 골라요: 설정한 모델 → 최신 정식 flash → flash-lite.
+    한 모델이 붐비거나(503) 막혀 있으면(404) 다음 후보로 넘어가요."""
+    picks = [preferred] if preferred else []
+    try:
+        full, lite = [], []
+        for m in client.models.list():
+            n = (getattr(m, "name", "") or "").replace("models/", "")
+            acts = getattr(m, "supported_actions", None) or []
+            if "generateContent" not in acts or "flash" not in n or "preview" in n or any(
+                    x in n for x in ("image", "tts", "live", "audio", "exp", "thinking")):
+                continue
+            (lite if "lite" in n else full).append(n)
+
+        def ver(n):
+            mm = re.search(r"gemini-(\d+(?:\.\d+)?)", n)
+            return float(mm.group(1)) if mm else 0.0
+        full.sort(key=ver, reverse=True)
+        lite.sort(key=ver, reverse=True)
+        picks += full[:3] + lite[:2]
+    except Exception:
+        pass
+    picks.append(AI_FALLBACK_MODEL)
+    return list(dict.fromkeys(picks))          # 중복 없이 순서 유지
+
+
+import sys
+# 최근 실패한 모델 → 시각 (10분 동안은 뒤로 미뤄요). 화면을 새로 그려도 유지되게 sys에 보관
+_AI_SLOW = sys.__dict__.setdefault("_sda_ai_slow", {})
+
+
+def _generate(client, models, contents, config):
+    """후보 모델을 차례로 시도해요. 붐비거나 응답이 늦은 모델은 10분 동안 건너뛰어요."""
+    models = list(models) if isinstance(models, (list, tuple)) else [models]
+    now = time.time()
+    ok = [m for m in models if now - _AI_SLOW.get(m, 0) > 600]
+    order = ok + [m for m in models if m not in ok]
+    last = None
+    for m in order:
+        try:
+            res = client.models.generate_content(model=m, contents=contents, config=config)
+            _AI_SLOW.pop(m, None)
+            return res
+        except Exception as e:
+            last = e
+            t = str(e)
+            if any(c in t for c in ("API_KEY_INVALID", "PERMISSION_DENIED", "API key not valid")):
+                raise                          # 키 문제는 다른 모델로 바꿔도 안 돼요
+            _AI_SLOW[m] = time.time()
+    raise last
+
+
+def _extract_json(text):
+    text = (text or "").strip()
+    m = re.search(r"\[.*\]", text, re.S)
+    try:
+        return json.loads(m.group(0) if m else text)
+    except Exception:
+        return []
+
+
+def ai_read_subscriptions(client, model, image=None, mime="image/png", text=""):
+    """결제 문자·구독 화면 캡처를 읽어서 [{name, price, pay_day, plan}] 목록으로 돌려줘요"""
+    from google.genai import types
+    prompt = (
+        "너는 구독 관리 앱의 도우미야. 아래 이미지나 글(카드 결제 문자, 앱스토어 구독 화면, 영수증 등)에서 "
+        "'정기 구독' 결제만 찾아 JSON 배열로만 답해. 다른 말은 쓰지 마.\n"
+        '형식: [{"name": 서비스명, "price": 월 요금(원, 정수), "pay_day": 결제일(1~31, 모르면 null), '
+        '"plan": 요금제 이름(모르면 null)}]\n'
+        f"서비스명이 다음 목록 중 하나와 같다면 반드시 목록의 이름 그대로 써: {', '.join(ALL_SERVICES)}\n"
+        "연간 결제면 12로 나눈 월 금액으로 적어. 구독이 아닌 일반 결제(편의점, 식당 등)는 빼. "
+        "카드번호·계좌번호 같은 개인정보는 절대 출력하지 마. 찾은 게 없으면 []."
+    )
+    parts = [prompt]
+    if image is not None:
+        parts.append(types.Part.from_bytes(data=image, mime_type=mime))
+    if text.strip():
+        parts.append("입력한 글:\n" + text.strip()[:4000])
+    res = _generate(
+        client, model, parts,
+        types.GenerateContentConfig(response_mime_type="application/json", temperature=0.1))
+    rows = []
+    for r in _extract_json(res.text):
+        if not isinstance(r, dict) or not r.get("name"):
+            continue
+        try:
+            price = int(float(str(r.get("price") or 0).replace(",", "")))
+        except Exception:
+            price = 0
+        try:
+            day = int(r.get("pay_day")) if r.get("pay_day") else None
+        except Exception:
+            day = None
+        rows.append({"name": str(r["name"]).strip()[:40], "price": max(0, price),
+                     "pay_day": day if day and 1 <= day <= 31 else None,
+                     "plan": (str(r.get("plan")).strip()[:30] if r.get("plan") else None)})
+    return rows
+
+
+def ai_cat_advice(client, model, question, context):
+    """알뜰냥 말투로 구독 상담"""
+    from google.genai import types
+    prompt = (
+        "너는 구독료 다이어트를 도와주는 고양이 캐릭터 '알뜰냥'이야. 친근한 반말 대신 다정한 존댓말을 쓰고, "
+        "문장 끝에 가끔 '냥'을 붙여. 아래 사용자의 실제 구독 정보와 앱의 계산 결과만 근거로 답해. "
+        "모르는 가격이나 사실은 지어내지 말고 '공식 페이지에서 확인해 보세요'라고 해. "
+        "답은 4~6문장, 구체적인 서비스 이름과 금액을 넣어 실천할 수 있게.\n\n"
+        f"[사용자 구독 정보]\n{context}\n\n[질문]\n{question.strip()[:500]}"
+    )
+    res = _generate(client, model, prompt, types.GenerateContentConfig(temperature=0.6))
+    return (res.text or "").strip()
+
+
+# ─────────────────────────────────────────────
 # 4-2. 효과음 · 알림 (브라우저에서 소리를 직접 만들어요. 소리 파일 필요 없음)
 #   상단 메뉴 = "냐옹~", 나머지 버튼 = 작고 부드러운 "톡", 리마인드 = "딩동"
 # ─────────────────────────────────────────────
@@ -912,6 +1046,7 @@ div[class*="st-key-lr_"] {{border-top:2px solid #FFFFFF; padding-top:6px;}}
 div[class*="st-key-lr_"] button {{min-height:30px !important; padding:2px 6px !important; font-size:.75rem !important;}}
 .card i.dot {{display:inline-block; width:10px; height:10px; border-radius:50%; margin-right:6px;}}
 .demo {{background:#FFF1F3; color:{P_TEXT}; border-radius:12px; padding:8px 12px; font-size:.82rem;}}
+.ai-badge {{display:inline-block; font-size:.65rem; font-weight:800; color:#fff; background:linear-gradient(90deg,#8B5CF6,#F83758); border-radius:999px; padding:1px 7px; vertical-align:2px;}}
 .cal-title {{text-align:center; font-weight:800; font-size:1.05rem; color:{P_TEXT};}}
 .cal {{display:grid; grid-template-columns:repeat(7, minmax(0,1fr)); gap:4px; background:{P_BOX}; border-radius:16px; padding:8px; margin:4px 0 6px;}}
 .cal .w {{text-align:center; font-size:.72rem; color:{P_SUB}; padding:2px 0 4px;}}
@@ -1165,6 +1300,62 @@ def main():
     over_count = max_count > 0 and len(active) > max_count
     over = over_money or over_count
 
+    # ── 생성형 AI 준비 (키가 없으면 AI 기능만 '준비 중'으로 보여요) ──
+    @st.cache_resource(show_spinner=False)
+    def _ai_client(key, preferred):
+        from google import genai
+        from google.genai import types as _t
+        try:                                   # 붐비는 모델에서 오래 기다리지 않고 바로 다음 모델로
+            client = genai.Client(api_key=key, http_options=_t.HttpOptions(
+                timeout=15000, retry_options=_t.HttpRetryOptions(attempts=1)))
+        except Exception:
+            client = genai.Client(api_key=key)
+        return client, _pick_model(client, preferred)
+
+    @st.cache_resource(show_spinner=False)
+    def _ai_total():
+        return {"date": "", "n": 0}            # 앱 전체 하루 사용량 (모든 사용자 공통)
+
+    _key = ai_key(st)
+    ai_client = ai_model = None
+    if _key:
+        try:
+            _pref = str(st.secrets.get("GEMINI_MODEL", "") or "")
+        except Exception:
+            _pref = ""
+        try:
+            ai_client, ai_model = _ai_client(_key, _pref)
+        except Exception:
+            ai_client = None
+    today_s = today.isoformat()
+
+    def ai_left():
+        u = S.get("ai_use", {})
+        return AI_PER_USER_DAY - (u.get("n", 0) if u.get("date") == today_s else 0)
+
+    def ai_take():
+        """AI를 한 번 쓰기 전에 남은 횟수 확인 (1인당·앱 전체)"""
+        if ai_client is None:
+            return False, "AI 기능은 준비 중이에요."
+        tot = _ai_total()
+        if tot["date"] != today_s:
+            tot["date"], tot["n"] = today_s, 0
+        if ai_left() <= 0:
+            return False, f"오늘 AI는 {AI_PER_USER_DAY}번 다 썼어요. 내일 다시 물어봐 주세요냥 🐱"
+        if tot["n"] >= AI_TOTAL_DAY:
+            return False, "오늘은 알뜰냥이 너무 바빠서 쉬는 중이에요. 내일 다시 와 주세요냥 🐱"
+        tot["n"] += 1
+        u = S.get("ai_use", {})
+        S["ai_use"] = {"date": today_s, "n": (u.get("n", 0) if u.get("date") == today_s else 0) + 1}
+        ss.save_n += 1                         # 남은 횟수도 브라우저에 저장
+        return True, ""
+
+    def ai_error_text(e):
+        t = str(e)
+        if "429" in t or "RESOURCE_EXHAUSTED" in t or "quota" in t.lower():
+            return "지금 무료 사용량이 잠깐 다 찼어요. 잠시 후 다시 해 주세요냥 🐱"
+        return "알뜰냥이 잠깐 헷갈렸어요. 다시 한 번 해 주세요."
+
     # 분류별 고정 색 (가계부·달력이 같이 써요): 지출 큰 분류부터 차례로
     CAL_PALETTE = ["#3B82F6", "#F83758", "#8B5CF6", "#10B981", "#06B6D4", "#F472B6", "#94A3B8"]
     _ck = lambda c: c.split(" ", 1)[1] if " " in c else c
@@ -1248,6 +1439,43 @@ def main():
             st.markdown(cat_says(pose, msg, sub, hero=True), unsafe_allow_html=True)
             st.markdown(f'<div class="tip">💡 알뜰냥의 오늘의 한마디 · {CAT_TIPS[today.toordinal() % len(CAT_TIPS)]}</div>',
                         unsafe_allow_html=True)
+            # ── 💬 알뜰냥에게 물어보기 (생성형 AI) ──
+            st.markdown('<div class="sec">💬 알뜰냥에게 물어보기 <span class="ai-badge">AI</span></div>',
+                        unsafe_allow_html=True)
+            if ai_client is None:
+                st.caption("AI 상담은 준비 중이에요. 곧 알뜰냥이 직접 답해 드릴게요.")
+            else:
+                examples = ["뭘 끊는 게 제일 좋을까?", "한 달에 3만 원 줄이려면?", "OTT를 어떻게 정리할까?"]
+                ex = st.pills("예시 질문", examples, selection_mode="single", key="ask_ex", label_visibility="collapsed")
+                with st.form("ask_form", border=False, clear_on_submit=False):
+                    q = st.text_input("질문", value=ex or "", placeholder="예: 넷플릭스랑 티빙 중에 뭘 끊을까?",
+                                      label_visibility="collapsed")
+                    asked = st.form_submit_button(f"🐱 알뜰냥에게 물어보기 · 오늘 {max(ai_left(), 0)}번 남음",
+                                                  type="primary", width="stretch")
+                if asked and q.strip():
+                    ok, why = ai_take()
+                    if not ok:
+                        st.warning(why)
+                    else:
+                        ctx = [f"이번 달 구독료 합계 {this_total:,}원, 구독 {len(active)}개"
+                               + (f", 월 예산 {budget:,}원" if budget else "")
+                               + (f", 목표 개수 {max_count}개" if max_count else "")]
+                        for d in auto.decisions:
+                            v = active.get(d.sub.name, {})
+                            ctx.append(f"- {d.sub.name}({d.sub.category}): 월 {d.sub.price:,}원"
+                                       f"{' ' + v.get('plan') if v.get('plan') and v.get('plan') != CUSTOM_PLAN else ''}"
+                                       f", 사용 {d.sub.freq}, 결제일 {d.sub.pay_day}일, 앱 판정 {d.verdict} ({d.reason})")
+                        with st.spinner("알뜰냥이 생각하는 중…"):
+                            try:
+                                ss.ai_answer = (q.strip(), ai_cat_advice(ai_client, ai_model, q, "\n".join(ctx)))
+                            except Exception as e:
+                                ss.ai_answer = None
+                                st.warning(ai_error_text(e))
+                if ss.get("ai_answer"):
+                    aq, aa = ss.ai_answer
+                    st.markdown(cat_says("wave", f"Q. {html.escape(aq)}",
+                                         re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", html.escape(aa)).replace("\n", "<br>")), unsafe_allow_html=True)
+                    st.caption("🤖 Google Gemini(생성형 AI)가 내 구독 정보를 바탕으로 답한 참고 의견이에요.")
             nxt = min(auto.upcoming, key=lambda x: x[2]) if auto and auto.upcoming else None
             st.markdown(f'''<div class="tiles">
               <div class="tile"><div class="l">이번 달 구독료</div><div class="n">{this_total:,}원</div></div>
@@ -1326,6 +1554,67 @@ def main():
             c1, c2 = st.columns(2)
             c1.button("📋 예시 데이터", on_click=load_sample, width="stretch")
             c2.button("🗑️ 모두 지우기", on_click=clear_all, width="stretch")
+
+        # ── 📸 AI로 한 번에 등록 (멀티모달: 캡처·결제 문자 읽기) ──
+        with st.expander("📸 캡처·결제 문자로 한 번에 등록 (AI)", expanded=False):
+            if ai_client is None:
+                st.caption("AI 자동 등록은 준비 중이에요.")
+            else:
+                st.caption("카드 결제 문자나 앱스토어 '구독' 화면을 캡처해 올리거나, 문자를 붙여 넣으면 "
+                           "알뜰냥(AI)이 서비스·금액·결제일을 읽어 와요. "
+                           "⚠️ 카드번호·계좌번호 같은 민감한 정보는 가리고 올려 주세요.")
+                up = st.file_uploader("캡처 이미지", type=["png", "jpg", "jpeg", "webp"], key="ai_img",
+                                      label_visibility="collapsed")
+                txt = st.text_area("결제 문자 붙여넣기", key="ai_txt", height=90,
+                                   placeholder="[Web발신] 넷플릭스 13,500원 결제 (12/15) …", label_visibility="collapsed")
+                if st.button(f"🐱 알뜰냥에게 읽어 달라고 하기 · 오늘 {max(ai_left(), 0)}번 남음",
+                             key="ai_read", type="primary", width="stretch", disabled=not (up or txt.strip())):
+                    ok, why = ai_take()
+                    if not ok:
+                        st.warning(why)
+                    else:
+                        with st.spinner("알뜰냥이 읽는 중…"):
+                            try:
+                                ss.ai_found = ai_read_subscriptions(
+                                    ai_client, ai_model, image=up.getvalue() if up else None,
+                                    mime=(up.type if up else "image/png"), text=txt or "")
+                                if not ss.ai_found:
+                                    st.info("구독 결제를 찾지 못했어요. 다른 캡처나 문자로 해 볼까요?")
+                            except Exception as e:
+                                ss.ai_found = []
+                                st.warning(ai_error_text(e))
+                found = ss.get("ai_found") or []
+                if found:
+                    st.markdown(f"**찾은 구독 {len(found)}개** · 확인하고 고친 뒤 등록하세요")
+                    rows = [{"등록": True, "서비스": r["name"], "월 요금(원)": r["price"],
+                             "결제일": r["pay_day"] or 1, "요금제": r["plan"] or ""} for r in found]
+                    ed = st.data_editor(rows, key=f"ai_rows_{len(found)}_{ss.ver}", hide_index=True, width="stretch",
+                                        num_rows="fixed", column_config={
+                                            "등록": st.column_config.CheckboxColumn(width=50),
+                                            "월 요금(원)": st.column_config.NumberColumn(min_value=0, step=100, format="%d"),
+                                            "결제일": st.column_config.NumberColumn(min_value=1, max_value=31, step=1)})
+
+                    def add_found(rows_now):
+                        S2 = ss.state
+                        for r in rows_now:
+                            if not r.get("등록") or not str(r.get("서비스") or "").strip():
+                                continue
+                            name = str(r["서비스"]).strip()
+                            cat = next((c for c, names in CATEGORIES.items() if name in names), CUSTOM_CATEGORY)
+                            if cat == CUSTOM_CATEGORY and name not in S2["custom"]:
+                                S2["custom"].append(name)
+                            plan = str(r.get("요금제") or "").strip()
+                            S2["subs"][name] = {
+                                "cat": cat, "price": int(r.get("월 요금(원)") or 0),
+                                "plan": plan if plan in plan_names(name) else CUSTOM_PLAN,
+                                "freq": "주 1회", "day": int(r.get("결제일") or 1),
+                                "link": default_link(name), "status": "active"}
+                        ss.ai_found = []
+                        sync_pills_from_state()
+                        changed()
+
+                    st.button("✅ 선택한 구독 등록하기", key="ai_add", on_click=add_found, args=(ed,),
+                              type="primary", width="stretch")
 
         if active:
             # ── 보기 모드 ──
