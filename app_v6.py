@@ -911,6 +911,7 @@ div[class*="st-key-lr_"] {{border-top:2px solid #FFFFFF; padding-top:6px;}}
 .lprice {{text-align:right; font-size:.85rem; line-height:1.6;}}
 div[class*="st-key-lr_"] button {{min-height:30px !important; padding:2px 6px !important; font-size:.75rem !important;}}
 .card i.dot {{display:inline-block; width:10px; height:10px; border-radius:50%; margin-right:6px;}}
+.demo {{background:#FFF1F3; color:{P_TEXT}; border-radius:12px; padding:8px 12px; font-size:.82rem;}}
 .cal-title {{text-align:center; font-weight:800; font-size:1.05rem; color:{P_TEXT};}}
 .cal {{display:grid; grid-template-columns:repeat(7, minmax(0,1fr)); gap:4px; background:{P_BOX}; border-radius:16px; padding:8px; margin:4px 0 6px;}}
 .cal .w {{text-align:center; font-size:.72rem; color:{P_SUB}; padding:2px 0 4px;}}
@@ -1064,12 +1065,18 @@ def main():
         changed()
 
     def load_sample():
-        ss.state = sample_state(today)
+        keep = ss.state.get("settings")
+        ss.state = sample_state(today)              # 예시는 화면에서만 보여 주고 저장하지 않아요
+        if keep:
+            ss.state["settings"] = keep
         sync_pills_from_state()
         changed()
 
     def clear_all():
+        keep = ss.state.get("settings")
         ss.state = {"subs": {}, "custom": [], "history": {}}
+        if keep:
+            ss.state["settings"] = keep
         sync_pills_from_state()
         changed()
 
@@ -1192,6 +1199,13 @@ def main():
         st.markdown(f'<style>div[data-testid="stButtonGroup"] button[aria-checked="true"] {{background:{P_BOX} !important;}}'
                     f'div[data-testid="stButtonGroup"] button[aria-checked="true"] * {{color:{P_TEXT} !important;}}</style>',
                     unsafe_allow_html=True)
+
+    # ── 예시 둘러보기 중 안내 (모든 화면 위) ──
+    if S.get("sample") and not ss.show_settings:
+        e1, e2 = st.columns([3, 2], vertical_alignment="center")
+        e1.markdown('<div class="demo">👀 <b>예시 둘러보는 중</b> · 여기서 바꾼 내용은 저장되지 않아요</div>',
+                    unsafe_allow_html=True)
+        e2.button("✨ 내 구독으로 시작", key="start_real", on_click=clear_all, type="primary", width="stretch")
 
     # ── 알뜰냥 칭찬: 해지를 완료하면 축하해 줘요 ──
     cel = ss.get("celebrate")
@@ -1608,6 +1622,16 @@ def main():
                 st.button("🖥️ 브라우저 알림 허용하기", key="perm_btn", width="stretch",
                           help="한 번 허용하면 앱을 열어 둔 동안 결제 알림이 화면 구석에 떠요.")
 
+        st.markdown('<div class="sec">💾 내 기록</div>', unsafe_allow_html=True)
+        st.markdown('<div class="card"><h4>🔒 이 기기에만 저장돼요</h4><div style="font-size:.82rem;color:#8A8A8F">'
+                    '등록한 구독과 기록은 지금 쓰는 이 브라우저 안에만 저장돼요. 링크를 받은 다른 사람에게는 '
+                    '보이지 않고, 다른 사람의 기록도 여기에 섞이지 않아요. (예시 둘러보기는 저장되지 않아요)</div></div>',
+                    unsafe_allow_html=True)
+        with st.popover("🗑️ 이 기기의 내 기록 모두 지우기", width="stretch"):
+            st.markdown("등록한 구독, 해지 기록, 월별 기록이 **모두 지워지고 되돌릴 수 없어요.** "
+                        "필요하면 먼저 구독 페이지의 💾 기록 백업으로 파일을 저장해 두세요.")
+            st.button("네, 모두 지울게요", key="wipe_all", on_click=clear_all, type="primary", width="stretch")
+
         st.markdown('<div class="sec">👤 계정</div>', unsafe_allow_html=True)
         if not use_auth:
             st.markdown('<div class="card"><h4>구글 로그인 준비 중</h4><div style="font-size:.82rem;color:#8A8A8F">'
@@ -1643,11 +1667,12 @@ def main():
                     height=0)
 
     # ── 바뀐 기록을 브라우저(와 로그인한 계정)에 저장 ──
-    if ss.loaded and ss.save_n:
+    # 예시 둘러보기 중에는 저장하지 않아요 → 내 진짜 기록이 예시로 덮이지 않음
+    if ss.loaded and ss.save_n and not ss.state.get("sample"):
         payload = json.dumps(json.dumps(ss.state, ensure_ascii=False), ensure_ascii=False)
         streamlit_js_eval(js_expressions=f"localStorage.setItem('{STORAGE_KEY}', {payload}); 'saved'",
                           key=f"ls_save_{ss.save_n}")
-    if email and ss.save_n != ss.get("acct_saved_n"):
+    if email and ss.save_n != ss.get("acct_saved_n") and not ss.state.get("sample"):
         save_user_state(email, ss.state)
         ss.acct_saved_n = ss.save_n
 
