@@ -911,9 +911,23 @@ def sample_state(today):
         subs[n] = {"cat": c, "price": p, "plan": plan, "freq": f, "day": d, "link": default_link(n), "status": "active"}
     subs["Midjourney"] = {"cat": "🤖 AI·LLM", "price": 14000, "freq": "월 1~2회", "day": 9,
                           "link": default_link("Midjourney"), "status": "cancelled", "cancelled": cur}
-    past = [168000, 172000, 159000, 171000, 165000]   # 가상의 지난 5개월
-    history = {shift_month(cur, -(5 - i)): v for i, v in enumerate(past)}
-    return {"subs": subs, "custom": [], "history": history, "sample": True}
+    # 가상의 지난 5개월: 지금 구독 + 이번 달에 끊은 Midjourney + 그때만 쓰던 구독
+    base = {n: {"cat": v["cat"], "price": v["price"], "plan": v.get("plan", "")}
+            for n, v in subs.items() if v["status"] == "active"}
+    base["Midjourney"] = {"cat": "🤖 AI·LLM", "price": 14000, "plan": ""}
+    extra = [["왓챠", "멜론"], ["왓챠", "멜론", "디즈니+"], ["왓챠"], ["왓챠", "디즈니+"], ["디즈니+"]]
+    snaps, history, prev = {}, {}, None
+    for i, names in enumerate(extra):
+        mk = shift_month(cur, -(5 - i))
+        ms = dict(base)
+        for n in names:
+            plan, price = default_plan(n)
+            ms[n] = {"cat": next(c for c, ns in CATEGORIES.items() if n in ns), "price": price, "plan": plan}
+        cut = {n: prev[n]["price"] for n in prev if n not in ms} if prev else {}
+        snaps[mk] = {"subs": ms, "cut": cut}
+        history[mk] = sum(v["price"] for v in ms.values())
+        prev = ms
+    return {"subs": subs, "custom": [], "history": history, "snaps": snaps, "sample": True}
 
 
 def active_total(state):
@@ -1277,9 +1291,28 @@ def main():
     S = ss.state
     S.setdefault("settings", {"sfx": True, "remind_sound": True, "remind_popup": True})
     cfg = S["settings"]
-    # 이번 달 기록은 항상 현재 구독료로 갱신
+    # ── 달마다 기록 저장: 합계(history) + 그 달의 구독 내역(snaps) ──
     S.setdefault("history", {})
+    snaps = S.setdefault("snaps", {})
+    _before = json.dumps([S["history"], snaps], sort_keys=True, ensure_ascii=False)
+    _past = sorted(m for m in set(S["history"]) | set(snaps) if m < cur)
+    if _past and months_between(_past[-1], cur) <= 25:
+        # 앱을 열지 않은 달은 마지막으로 기록된 달과 같았다고 보고 채워요
+        _last = _past[-1]
+        _m = shift_month(_last, 1)
+        while _m < cur:
+            S["history"].setdefault(_m, S["history"].get(_last, 0))
+            if _last in snaps:
+                snaps.setdefault(_m, {"subs": dict(snaps[_last]["subs"]), "cut": {}, "filled": True})
+            _m = shift_month(_m, 1)
     S["history"][cur] = active_total(S)
+    snaps[cur] = {
+        "subs": {n: {"cat": v["cat"], "price": v["price"], "plan": v.get("plan", "")}
+                 for n, v in S["subs"].items() if v.get("status", "active") == "active"},
+        "cut": {n: v["price"] for n, v in S["subs"].items()
+                if v.get("status") == "cancelled" and v.get("cancelled") == cur}}
+    if ss.loaded and S["subs"] and json.dumps([S["history"], snaps], sort_keys=True, ensure_ascii=False) != _before:
+        ss.save_n += 1                         # 새 달 기록도 브라우저에 바로 저장
 
     active = {n: v for n, v in S["subs"].items() if v.get("status", "active") == "active"}
     cancelled = {n: v for n, v in S["subs"].items() if v.get("status") == "cancelled"}
@@ -1780,10 +1813,104 @@ def main():
     # ════════════ 가계부: 돈의 흐름만 (구독 목록은 '구독' 탭에서) ════════════
     elif tab == NAV[2]:
         cut_this = {n: v for n, v in cancelled.items() if v.get("cancelled") == cur}
-        st.markdown(cat_says("book", f"{today.month}월 구독 가계부예요",
-                             f"이번 달 {this_total:,}원 · 해지로 {sum(v['price'] for v in cut_this.values()):,}원 절약"),
-                    unsafe_allow_html=True)
-        if not S["subs"]:
+        _all_m = sorted(set(S["history"]) | set(S.get("snaps", {})))
+        _min_off = -(months_between(_all_m[0], cur) - 1) if _all_m and _all_m[0] < cur else 0
+        ss.setdefault("led_off", 0)
+        ss.led_off = max(min(ss.led_off, 0), _min_off)
+
+        def move_led(n):
+            ss.led_off = max(min(ss.led_off + n, 0), _min_off)
+
+        vm = shift_month(cur, ss.led_off)
+        vy, vmo = map(int, vm.split("-"))
+        if S["subs"] and _min_off < 0:
+            l1, l2, l3 = st.columns([1, 3, 1], vertical_alignment="center")
+            l1.button("◀", key="led_prev", on_click=move_led, args=(-1,), width="stretch",
+                      disabled=ss.led_off <= _min_off)
+            # 가운데: 누르면 달력처럼 연·월을 골라 바로 이동
+            _rec = [m for m in _all_m if m <= cur] or [cur]
+            _years = sorted({int(m[:4]) for m in _rec}, reverse=True)
+
+            def pick_month(key):
+                lab = ss.get(key)
+                if lab:
+                    y_, m_ = ss.get("led_year", vy), int(lab.replace("월", ""))
+                    ss.led_off = -(months_between(f"{y_}-{m_:02d}", cur) - 1)
+
+            with l2.popover(f"📅 {vy}년 {vmo}월{' (이번 달)' if vm == cur else ''}", width="stretch"):
+                if len(_years) > 1:
+                    if ss.get("led_year") not in _years:
+                        ss.led_year = vy if vy in _years else _years[0]
+                    st.segmented_control("연도", _years, key="led_year", format_func=lambda y: f"{y}년",
+                                         label_visibility="collapsed")
+                else:
+                    ss.led_year = _years[0]
+                yy = ss.led_year or vy
+                _ms = [f"{int(m[5:])}월" for m in _rec if int(m[:4]) == yy]
+                st.caption("기록이 있는 달만 보여요")
+                _k = f"led_pick_{yy}_{vm}"
+                st.pills("달 고르기", _ms, key=_k, selection_mode="single", on_change=pick_month, args=(_k,),
+                         default=f"{vmo}월" if yy == vy and f"{vmo}월" in _ms else None,
+                         label_visibility="collapsed")
+            l3.button("▶", key="led_next", on_click=move_led, args=(1,), width="stretch",
+                      disabled=ss.led_off >= 0)
+
+        if vm == cur:
+            st.markdown(cat_says("book", f"{today.month}월 구독 가계부예요",
+                                 f"이번 달 {this_total:,}원 · 해지로 {sum(v['price'] for v in cut_this.values()):,}원 절약"),
+                        unsafe_allow_html=True)
+        if vm != cur:
+            # ── 지난달 기록 보기 ──
+            snap = S.get("snaps", {}).get(vm)
+            tot = S["history"].get(vm, sum(v["price"] for v in (snap or {}).get("subs", {}).values()))
+            prev_t = S["history"].get(shift_month(vm, -1))
+            d = (tot - prev_t) if prev_t is not None else None
+            st.markdown(cat_says("book", f"{vmo}월 구독 가계부예요",
+                                 f"이 달 구독료 {tot:,}원"
+                                 + ("" if d is None else " · 전달과 같아요" if d == 0 else
+                                    f" · 전달보다 {abs(d):,}원 {'늘었어요' if d > 0 else '줄었어요'}")),
+                        unsafe_allow_html=True)
+            if not snap:
+                st.info("이 달은 합계만 남아 있고 자세한 내역은 없어요. (이 기능이 생기기 전 기록)")
+            else:
+                if snap.get("filled"):
+                    st.caption("이 달에는 앱을 열지 않아서, 직전 달 내역과 같다고 보고 채웠어요.")
+                psubs = snap["subs"]
+                by_c = {}
+                for v in psubs.values():
+                    if v["price"]:
+                        by_c[_ck(v["cat"])] = by_c.get(_ck(v["cat"]), 0) + v["price"]
+                if by_c:
+                    t2 = sum(by_c.values())
+                    items_p = sorted(by_c.items(), key=lambda x: -x[1])
+                    col = lambda k: shared_color.get(k, CAL_PALETTE[-1])
+                    segs = "".join(f'<div style="width:{v / t2 * 100:.1f}%;background:{col(k)}"></div>'
+                                   for k, v in items_p)
+                    rows = "".join(
+                        f'<div class="row"><span><i class="dot" style="background:{col(k)}"></i>{k}'
+                        f' <span class="sub">{round(v / t2 * 100)}%</span></span><b>{v:,}원</b></div>'
+                        for k, v in items_p)
+                    st.markdown(f'<div class="card"><h4>🧾 분류별 지출</h4><div class="catbar">{segs}</div>{rows}'
+                                f'<div class="row"><b>합계</b><b>{tot:,}원</b></div></div>', unsafe_allow_html=True)
+                prev_s = (S.get("snaps", {}).get(shift_month(vm, -1)) or {}).get("subs")
+                rows = ""
+                for n, v in sorted(psubs.items(), key=lambda x: -x[1]["price"]):
+                    tag = ""
+                    if prev_s is not None and n not in prev_s:
+                        tag = ' <span class="vp keep">새로 시작</span>'
+                    elif prev_s is not None and prev_s[n]["price"] != v["price"]:
+                        tag = f' <span class="sub">(전달 {prev_s[n]["price"]:,}원)</span>'
+                    pl = f' <span class="sub">{v["plan"]}</span>' if v.get("plan") and v["plan"] != CUSTOM_PLAN else ""
+                    rows += f'<div class="row"><span><b>{n}</b>{pl}{tag}</span><b>{v["price"]:,}원</b></div>'
+                st.markdown(f'<div class="card"><h4>📋 이 달 구독 {len(psubs)}개</h4>{rows}</div>',
+                            unsafe_allow_html=True)
+                if snap.get("cut"):
+                    st.markdown('<div class="card"><h4>✂️ 이 달에 해지한 구독</h4>' + "".join(
+                        f'<div class="row"><span><b>{n}</b></span><span class="minus">-{p:,}원/월</span></div>'
+                        for n, p in snap["cut"].items()) + '</div>', unsafe_allow_html=True)
+            st.button("이번 달로 돌아가기 ▶▶", key="led_now", on_click=move_led, args=(-ss.led_off,),
+                      width="stretch")
+        elif not S["subs"]:
             st.info("구독 탭에서 구독을 등록하면 가계부가 만들어져요.")
         else:
             # 분류별 지출
@@ -1815,10 +1942,12 @@ def main():
                         st.button(f"{n} 다시 구독 중으로 되돌리기", key=f"undo_{n}", on_click=undo_cancel, args=(n,),
                                   width="stretch")
             # 월별 기록
-            hist = sorted(S["history"].items())[-6:]
-            st.markdown('<div class="card"><h4>🗓️ 월별 기록</h4>' + "".join(
-                f'<div class="row"><span>{int(m.split("-")[1])}월{" (이번 달)" if m == cur else ""}</span>'
-                f'<b>{v:,}원</b></div>' for m, v in reversed(hist)) + '</div>', unsafe_allow_html=True)
+            hist = sorted(S["history"].items())[-12:]
+            st.markdown('<div class="card"><h4>🗓️ 월별 기록 <span class="sub">· 위 ◀ 버튼으로 지난달 내역을 볼 수 있어요</span></h4>'
+                        + "".join(
+                f'<div class="row"><span>{m.split("-")[0][2:]}년 {int(m.split("-")[1])}월'
+                f'{" (이번 달)" if m == cur else ""}</span><b>{v:,}원</b></div>' for m, v in reversed(hist))
+                + '</div>', unsafe_allow_html=True)
 
     # ════════════ 알림 ════════════
     elif tab == NAV[3]:
