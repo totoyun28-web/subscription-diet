@@ -1,11 +1,28 @@
 """
-구독 다이어트 에이전트 v6 (Subscription Diet Agent)
-- 표에 구독 정보를 입력하면 에이전트가
-  ① 파악 → ② 분석 → ③ 판단 → ④ 실행(해지 안내 + 결제일 리마인드) 순서로 처리합니다.
-- 캐릭터 "알뜰냥"이 안내하고, 월별 기록(가계부)과 지난달 비교 그래프를 보여 줍니다.
-- 외부 API 없이 Python + Streamlit만으로 동작합니다. (PC·모바일 겸용)
+구독 다이어트 에이전트 '알뜰냥' (Subscription Diet Agent) — 공모전 출품작
+=======================================================================
+여러 구독(OTT·음악·AI·배달·멤버십 등)이 쌓여 매달 새는 돈을 줄여 주는 AI 에이전트 웹앱입니다.
 
-실행 방법:  streamlit run app_v6.py
+■ 핵심 구조
+  1) 규칙 기반 에이전트  SubscriptionDietAgent
+       인지(perceive) → 분석(analyze) → 중복 탐지(find_overlaps) → 판단(decide) → 계획(make_plan)
+       1회 사용당 비용과 같은 분야 중복을 계산해 유지·다운그레이드·해지를 추천하고,
+       fit_budget()으로 월 예산·목표 개수에 맞는 '끊을 구독 조합'을 찾습니다.
+  2) 생성형 AI  Google Gemini (google-genai SDK)
+       ai_read_subscriptions() : 결제 문자·구독 화면 캡처(이미지)를 읽어 구독 목록(JSON)으로 변환 — 멀티모달
+       ai_cat_advice()         : 내 구독 정보와 에이전트 판단을 근거로 알뜰냥 말투 맞춤 상담
+       · 붐비는 모델은 자동으로 다음 모델로 대체(_generate), 1인·앱 전체 하루 사용 한도로 무료 한도 보호
+  3) 화면  Streamlit (PC·모바일 겸용)
+       홈(캐릭터·요약·AI 상담) / 구독(등록·AI 자동 등록·해지 추천) / 가계부(월별 기록·지난달 보기) /
+       알림(결제 달력·캘린더 알림) / 설정(효과음·알림)
+  4) 저장  사용자 브라우저 localStorage (서버에 개인 기록을 남기지 않음)
+
+■ 실행 방법
+  pip install -r requirements.txt
+  .streamlit/secrets.toml 에 GEMINI_API_KEY 를 넣고 (없으면 AI 기능만 '준비 중'으로 표시)
+  streamlit run app_v6.py
+
+■ 개발 도구: Python 3.12, Streamlit, Google Gemini API, Claude Code(AI 코딩 보조), GitHub, Streamlit Cloud
 """
 
 import calendar
@@ -140,6 +157,7 @@ CUSTOM_PLAN = "✍️ 직접 입력"
 
 
 def plan_names(name):
+    """서비스의 요금제 이름 목록 (★ 기본 요금제 표시 포함)"""
     return [p.lstrip("★") for p, _ in PLANS.get(name, [])]
 
 
@@ -153,10 +171,12 @@ def default_plan(name):
 
 
 def plan_price(name, plan):
+    """서비스·요금제 이름으로 월 참고 가격(원)을 찾아요 (없으면 None)"""
     return next((v for p, v in PLANS.get(name, []) if p.lstrip("★") == plan), None)
 
 
 def search_link(name, what="구독 해지 방법"):
+    """공식 해지 링크가 없을 때 쓰는 '○○ 해지 방법' 검색 링크"""
     return "https://www.google.com/search?q=" + quote(f"{name} {what}")
 
 
@@ -207,6 +227,7 @@ KEEP, DOWNGRADE, CANCEL, CHECK = "🟢 유지", "🟡 다운그레이드", "🔴
 # ─────────────────────────────────────────────
 @dataclass
 class Subscription:
+    """구독 하나의 정보 (이름·분류·월 요금·사용 빈도·결제일·해지 링크)"""
     name: str
     category: str
     price: int        # 월 요금(원)
@@ -216,15 +237,18 @@ class Subscription:
 
     @property
     def uses(self):
+        """사용 빈도 글자('주 1회' 등)를 한 달 사용 횟수(숫자)로"""
         return FREQ.get(self.freq, 0)
 
     @property
     def cost_per_use(self):
+        """1회 사용당 비용 = 월 요금 ÷ 한 달 사용 횟수"""
         return None if self.uses == 0 else self.price / self.uses
 
 
 @dataclass
 class Decision:
+    """에이전트가 구독 하나에 내린 판정과 그 이유"""
     sub: Subscription
     verdict: str
     reason: str
@@ -233,6 +257,7 @@ class Decision:
 
 @dataclass
 class AgentResult:
+    """에이전트 한 번 실행 결과 (합계·판정 목록·중복·계획·생각 과정 로그)"""
     logs: list = field(default_factory=list)
     decisions: list = field(default_factory=list)
     monthly_total: int = 0
@@ -246,6 +271,7 @@ class SubscriptionDietAgent:
     도구(tool) 역할을 하는 메서드를 단계별로 호출하며 스스로 판단합니다."""
 
     def __init__(self, low_use=1, cancel_cpu=3000, downgrade_cpu=1000, today=None):
+        """판단 기준: 저사용 기준 횟수, 해지·다운그레이드를 권할 1회 사용당 비용(원)"""
         self.low_use = low_use
         self.cancel_cpu = cancel_cpu
         self.downgrade_cpu = downgrade_cpu
@@ -253,6 +279,7 @@ class SubscriptionDietAgent:
 
     # 도구 1: 파악
     def perceive(self, subs):
+        """① 인지: 구독 목록을 받아 월 합계를 계산하고 생각 과정을 기록"""
         total = sum(s.price for s in subs)
         cats = {}
         for s in subs:
@@ -266,6 +293,7 @@ class SubscriptionDietAgent:
 
     # 도구 2: 분석
     def analyze(self, subs):
+        """② 분석: 구독마다 1회 사용당 비용을 계산"""
         msgs = []
         for s in sorted(subs, key=lambda x: -(x.cost_per_use or float("inf"))):
             if s.price == 0:
@@ -278,6 +306,7 @@ class SubscriptionDietAgent:
 
     # 도구 3: 중복 탐지
     def find_overlaps(self, subs):
+        """③ 중복 탐지: 같은 분야(OTT·AI 등) 구독이 2개 이상인 곳 찾기"""
         groups = {}
         for s in subs:
             if s.category in NO_OVERLAP_CATEGORIES or s.price == 0:
@@ -290,6 +319,7 @@ class SubscriptionDietAgent:
 
     # 도구 4: 판단
     def decide(self, subs, overlaps):
+        """④ 판단: 사용 빈도·1회 비용·중복을 보고 유지/다운그레이드/해지/확인 필요 판정"""
         decisions = {}
         for s in subs:
             if s.price == 0:
@@ -325,6 +355,7 @@ class SubscriptionDietAgent:
 
     # 도구 5: 실행(해지 안내 + 리마인드 계획)
     def next_pay_date(self, day):
+        """다음 결제일 날짜 계산 (이번 달 결제일이 지났으면 다음 달)"""
         t = self.today
         y, m = t.year, t.month
         d = min(day, calendar.monthrange(y, m)[1])
@@ -334,6 +365,7 @@ class SubscriptionDietAgent:
         return date(y, m, d)
 
     def make_plan(self, decisions):
+        """⑤ 계획: 해지 추천 목록, 아낄 수 있는 금액, 결제일 알림 순서 만들기"""
         saving = sum(d.sub.price for d in decisions if d.verdict == CANCEL) * 12
         upcoming = []
         for d in decisions:
@@ -373,6 +405,7 @@ class SubscriptionDietAgent:
         return picks, total
 
     def run(self, subs):
+        """에이전트 전체 실행: 인지 → 분석 → 중복 탐지 → 판단 → 계획"""
         r = AgentResult()
         r.monthly_total, m1 = self.perceive(subs)
         r.yearly_total = r.monthly_total * 12
@@ -413,6 +446,7 @@ def make_ics(items, today=None):
 
 
 def dday(n):
+    """오늘부터 결제일까지 남은 날 수를 'D-3' 같은 글자로"""
     return "오늘" if n == 0 else f"D-{n}"
 
 
@@ -483,6 +517,7 @@ def _cat_body(extra_back="", extra_front="", eyes="dot", body_rx=38, body_ry=30,
 
 
 def cat_svg(pose="coin", size=120):
+    """알뜰냥 캐릭터 그림(SVG) — pose 에 따라 뚱뚱/날씬/동전/책/가위/알람/손 흔들기"""
     s = f'stroke="{INK}" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"'
     paw = lambda x, y: f'<ellipse cx="{x}" cy="{y}" rx="9" ry="7" fill="#fff" {s}/>'
     if pose == "fat":       # 지출 증가: 뚱뚱해져서 힘든 고양이 (배에 구독 결제가 잔뜩)
@@ -591,6 +626,7 @@ USERS_DIR = Path(__file__).parent / "data" / "users"
 
 
 def auth_ready(st):
+    """구글 로그인 설정(secrets 의 [auth])이 있는지 확인"""
     try:
         return "auth" in st.secrets
     except Exception:
@@ -598,10 +634,12 @@ def auth_ready(st):
 
 
 def _user_path(email):
+    """계정별 기록 파일 경로 (이메일은 해시로 바꿔 파일 이름에 실명이 남지 않게)"""
     return USERS_DIR / (hashlib.sha256(email.strip().lower().encode()).hexdigest()[:24] + ".json")
 
 
 def load_user_state(email):
+    """로그인한 계정의 저장된 기록 불러오기"""
     p = _user_path(email)
     try:
         return json.loads(p.read_text(encoding="utf-8")) if p.exists() else None
@@ -610,6 +648,7 @@ def load_user_state(email):
 
 
 def save_user_state(email, state):
+    """로그인한 계정의 기록 저장하기"""
     USERS_DIR.mkdir(parents=True, exist_ok=True)
     _user_path(email).write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
 
@@ -628,6 +667,7 @@ ALL_SERVICES = [n for names in CATEGORIES.values() for n in names]
 
 
 def ai_key(st):
+    """Gemini API 키를 secrets 에서 읽어요 (코드에 키를 적지 않음)"""
     try:
         return str(st.secrets.get("GEMINI_API_KEY", "") or "").strip()
     except Exception:
@@ -649,6 +689,7 @@ def _pick_model(client, preferred=""):
             (lite if "lite" in n else full).append(n)
 
         def ver(n):
+            """모델 이름에서 버전 숫자(예: gemini-3.5 → 3.5)를 꺼내 최신순 정렬에 사용"""
             mm = re.search(r"gemini-(\d+(?:\.\d+)?)", n)
             return float(mm.group(1)) if mm else 0.0
         full.sort(key=ver, reverse=True)
@@ -687,6 +728,7 @@ def _generate(client, models, contents, config):
 
 
 def _extract_json(text):
+    """AI 답변 글에서 JSON 배열 부분만 꺼내 파이썬 목록으로"""
     text = (text or "").strip()
     m = re.search(r"\[.*\]", text, re.S)
     try:
@@ -882,10 +924,12 @@ LAST_CHECK = Path(__file__).parent / "data" / "last_check.txt"
 
 
 def month_key(d):
+    """날짜를 '2026-12' 같은 달 키로"""
     return f"{d.year}-{d.month:02d}"
 
 
 def shift_month(key, n):
+    """달 키를 n달 앞/뒤로 옮겨요 (예: '2026-01', -1 → '2025-12')"""
     y, m = map(int, key.split("-"))
     m += n
     while m <= 0:
@@ -931,10 +975,12 @@ def sample_state(today):
 
 
 def active_total(state):
+    """해지하지 않은 구독의 월 요금 합계"""
     return sum(v["price"] for v in state["subs"].values() if v.get("status", "active") == "active")
 
 
 def load_updates():
+    """요금 변경 소식(data/updates.csv)을 읽어요"""
     rows = []
     if UPDATES_CSV.exists():
         import csv
@@ -1037,6 +1083,10 @@ div[data-testid="stElementContainer"]:has(iframe[title="streamlit_js_eval.stream
 .vp.down {{background:#EDE9FE; color:#6D28D9;}}
 .vp.chk {{background:#E5E7EB; color:#4B5563;}}
 .vp.keep {{background:#DCFCE7; color:#15803D;}}
+/* 가계부 달 이동 줄: 가운데(📅 달 고르기)를 넓게, 휴대폰에서도 한 줄 */
+.st-key-ledbar [data-testid="stHorizontalBlock"] {{flex-wrap:nowrap !important; gap:.5rem;}}
+.st-key-ledbar [data-testid="stColumn"] {{min-width:0 !important; flex:1 1 0 !important;}}
+.st-key-ledbar [data-testid="stColumn"]:nth-child(2) {{flex:3 1 0 !important;}}
 .scard {{background:{P_BOX}; border-radius:16px; padding:12px; height:205px; overflow:hidden; display:flex; flex-direction:column; gap:3px; text-align:left;}}
 .scard.hot {{box-shadow:inset 0 0 0 2px #FFC2CF;}}
 .scard .top {{display:flex; justify-content:space-between; align-items:center;}}
@@ -1146,6 +1196,7 @@ SETTINGS = "⚙️ 설정"
 
 
 def main():
+    """Streamlit 화면 전체를 그리는 시작 함수 (상태 불러오기 → 에이전트 실행 → 탭별 화면 → 저장)"""
     import streamlit as st
     from streamlit_js_eval import streamlit_js_eval
 
@@ -1168,20 +1219,24 @@ def main():
     all_cats = list(CATEGORIES) + [CUSTOM_CATEGORY]
 
     def changed():
+        """기록이 바뀌었다고 표시 → 화면 끝에서 브라우저에 저장"""
         ss.ver += 1
         ss.save_n += 1
         ss.result = None
 
     def sync_pills_from_state():
+        """저장된 구독 목록에 맞게 분류별 선택 버튼(pills) 상태를 맞춰요"""
         for cat in all_cats:
             ss[f"pills_{cat}"] = [n for n, v in ss.state["subs"].items()
                                   if v["cat"] == cat and v.get("status", "active") == "active"]
 
     # ── 콜백 ──
     def go(tab):
+        """다른 메뉴(탭)로 이동"""
         ss.nav = tab
 
     def sync_pills():
+        """분류별 선택 버튼에서 고른 서비스를 구독 목록에 추가/삭제"""
         chosen = {}
         for cat in all_cats:
             for name in ss.get(f"pills_{cat}", []) or []:
@@ -1202,6 +1257,7 @@ def main():
         changed()
 
     def apply_edits():
+        """표에서 고친 요금·빈도·결제일을 구독 목록에 반영"""
         S = ss.state
         edits = ss.get(f"editor_{ss.ver}", {}).get("edited_rows", {})
         names = [n for n, v in S["subs"].items() if v.get("status", "active") == "active"]
@@ -1214,6 +1270,7 @@ def main():
         changed()
 
     def load_sample():
+        """시연용 예시 데이터 불러오기 (설정은 유지)"""
         keep = ss.state.get("settings")
         ss.state = sample_state(today)              # 예시는 화면에서만 보여 주고 저장하지 않아요
         if keep:
@@ -1222,6 +1279,7 @@ def main():
         changed()
 
     def clear_all():
+        """구독 기록 모두 지우기 (설정은 유지)"""
         keep = ss.state.get("settings")
         ss.state = {"subs": {}, "custom": [], "history": {}}
         if keep:
@@ -1230,6 +1288,7 @@ def main():
         changed()
 
     def add_custom():
+        """목록에 없는 서비스를 직접 추가"""
         name = ss.get("custom_name", "").strip()
         if name and name not in ss.state["custom"]:
             ss.state["custom"].append(name)
@@ -1238,6 +1297,7 @@ def main():
         ss.custom_name = ""
 
     def mark_cancelled(name):
+        """'해지 완료' 처리 — 해지한 달을 기록하고 알뜰냥이 축하"""
         v = ss.state["subs"][name]
         v["status"], v["cancelled"] = "cancelled", cur
         ss.celebrate = {"name": name, "price": v["price"], "at": time.time(), "balloons": True}   # 알뜰냥이 칭찬해 줄 거리
@@ -1245,6 +1305,7 @@ def main():
         changed()
 
     def undo_cancel(name):
+        """해지 완료를 취소하고 다시 구독 중으로"""
         v = ss.state["subs"][name]
         v["status"] = "active"
         v.pop("cancelled", None)
@@ -1252,6 +1313,7 @@ def main():
         changed()
 
     def restore_file():
+        """백업한 기록 파일(.json)을 불러와 복원"""
         f = ss.get("restore_file")
         if f is not None:
             try:
@@ -1336,6 +1398,7 @@ def main():
     # ── 생성형 AI 준비 (키가 없으면 AI 기능만 '준비 중'으로 보여요) ──
     @st.cache_resource(show_spinner=False)
     def _ai_client(key, preferred):
+        """Gemini 클라이언트와 사용할 모델 후보를 한 번만 만들어 재사용 (재시도 대기 없이 빠르게 대체)"""
         from google import genai
         from google.genai import types as _t
         try:                                   # 붐비는 모델에서 오래 기다리지 않고 바로 다음 모델로
@@ -1347,6 +1410,7 @@ def main():
 
     @st.cache_resource(show_spinner=False)
     def _ai_total():
+        """앱 전체 하루 AI 사용 횟수 (모든 사용자 공통, 무료 한도 보호용)"""
         return {"date": "", "n": 0}            # 앱 전체 하루 사용량 (모든 사용자 공통)
 
     _key = ai_key(st)
@@ -1363,6 +1427,7 @@ def main():
     today_s = today.isoformat()
 
     def ai_left():
+        """이 사용자가 오늘 AI를 몇 번 더 쓸 수 있는지"""
         u = S.get("ai_use", {})
         return AI_PER_USER_DAY - (u.get("n", 0) if u.get("date") == today_s else 0)
 
@@ -1384,6 +1449,7 @@ def main():
         return True, ""
 
     def ai_error_text(e):
+        """AI 오류를 사용자에게 보여 줄 쉬운 안내 문장으로"""
         t = str(e)
         if "429" in t or "RESOURCE_EXHAUSTED" in t or "quota" in t.lower():
             return "지금 무료 사용량이 잠깐 다 찼어요. 잠시 후 다시 해 주세요냥 🐱"
@@ -1404,9 +1470,11 @@ def main():
     ss.setdefault("show_settings", False)
 
     def toggle_settings():
+        """⚙️ 설정 화면 열기/닫기"""
         ss.show_settings = not ss.show_settings
 
     def close_settings():
+        """설정 화면 닫기"""
         ss.show_settings = False
 
     st.markdown(f'<div class="apptitle"><span class="t">💸 구독 다이어트</span>'
@@ -1628,6 +1696,7 @@ def main():
                                             "결제일": st.column_config.NumberColumn(min_value=1, max_value=31, step=1)})
 
                     def add_found(rows_now):
+                        """AI가 찾은 구독 중 체크한 것을 내 구독 목록에 등록"""
                         S2 = ss.state
                         for r in rows_now:
                             if not r.get("등록") or not str(r.get("서비스") or "").strip():
@@ -1658,6 +1727,7 @@ def main():
             names = [d.sub.name for d in auto.decisions if d.sub.name in active]   # 해지 추천이 먼저
 
             def save_sub(n, sfx):
+                """✏️ 수정 창에서 고른 요금제·가격·빈도·결제일·링크 저장"""
                 v = ss.state["subs"][n]
                 plan = ss.get(f"e_plan_{sfx}") or CUSTOM_PLAN
                 typed = int(ss.get(f"e_price_{sfx}") or 0)
@@ -1674,6 +1744,7 @@ def main():
                 changed()
 
             def edit_box(where, n, idx):
+                """구독 하나의 ✏️ 수정 창 (요금제 선택 시 가격 자동 입력)"""
                 v = active[n]
                 sfx = f"{idx}_{ss.ver}"
                 with where.popover("✏️ 수정", width="stretch"), st.form(f"ef_{sfx}", border=False):
@@ -1692,6 +1763,7 @@ def main():
                     st.form_submit_button("저장", on_click=save_sub, args=(n, sfx), type="primary", width="stretch")
 
             def verdict_pill(d):
+                """판정(유지/해지 등)을 색깔 배지 HTML로"""
                 k = {CANCEL: "cut", DOWNGRADE: "down", CHECK: "chk", KEEP: "keep"}[d.verdict]
                 return f'<span class="vp {k}">{d.verdict.split(" ", 1)[1]}</span>'
 
@@ -1760,6 +1832,7 @@ def main():
             ss.setdefault("count_in", max_count)
 
             def set_goal():
+                """월 예산·목표 개수 저장"""
                 ss.state["budget"] = int(ss.budget_in or 0)
                 ss.state["max_count"] = int(ss.count_in or 0)
                 changed()
@@ -1819,12 +1892,13 @@ def main():
         ss.led_off = max(min(ss.led_off, 0), _min_off)
 
         def move_led(n):
+            """가계부에서 n달 앞/뒤로 이동"""
             ss.led_off = max(min(ss.led_off + n, 0), _min_off)
 
         vm = shift_month(cur, ss.led_off)
         vy, vmo = map(int, vm.split("-"))
         if S["subs"] and _min_off < 0:
-            l1, l2, l3 = st.columns([1, 3, 1], vertical_alignment="center")
+            l1, l2, l3 = st.container(key="ledbar").columns([1, 3, 1], vertical_alignment="center")
             l1.button("◀", key="led_prev", on_click=move_led, args=(-1,), width="stretch",
                       disabled=ss.led_off <= _min_off)
             # 가운데: 누르면 달력처럼 연·월을 골라 바로 이동
@@ -1832,12 +1906,13 @@ def main():
             _years = sorted({int(m[:4]) for m in _rec}, reverse=True)
 
             def pick_month(key):
+                """가계부 📅 달 고르기에서 고른 연·월로 바로 이동"""
                 lab = ss.get(key)
                 if lab:
                     y_, m_ = ss.get("led_year", vy), int(lab.replace("월", ""))
                     ss.led_off = -(months_between(f"{y_}-{m_:02d}", cur) - 1)
 
-            with l2.popover(f"📅 {vy}년 {vmo}월{' (이번 달)' if vm == cur else ''}", width="stretch"):
+            with l2.popover(f"📅 {vy}년 {vmo}월", width="stretch"):
                 if len(_years) > 1:
                     if ss.get("led_year") not in _years:
                         ss.led_year = vy if vy in _years else _years[0]
@@ -1958,6 +2033,7 @@ def main():
             ss.setdefault("cal_off", 0)
 
             def move_cal(n):
+                """결제 달력을 n달 앞/뒤로 이동"""
                 ss.cal_off += n
 
             y, m = map(int, shift_month(cur, ss.cal_off).split("-"))
@@ -2025,6 +2101,7 @@ def main():
         st.markdown('<div class="sec">🔊 소리 · 알림</div>', unsafe_allow_html=True)
 
         def set_opt(k):
+            """설정(효과음·알림 소리·화면 알림) 켜기/끄기 저장"""
             ss.state["settings"][k] = bool(ss[f"opt_{k}"])
             changed()
 
